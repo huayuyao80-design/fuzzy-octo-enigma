@@ -55,10 +55,10 @@ jobs:
           name: VideoLingoLive-arm64-debug
           path: dist
       - run: |
-          mv dist/app-debug.apk dist/VideoLingoLive-V0.3.apk
-          sha256sum dist/VideoLingoLive-V0.3.apk
-          if gh release view v0.3-debug >/dev/null 2>&1; then
-            gh release view v0.3-debug --json url,assets
+          mv dist/app-debug.apk dist/VideoLingoLive-V0.3.1.apk
+          sha256sum dist/VideoLingoLive-V0.3.1.apk
+          if gh release view v0.3.1-debug >/dev/null 2>&1; then
+            gh release view v0.3.1-debug --json url,assets
           else
-            gh release create v0.3-debug dist/VideoLingoLive-V0.3.apk --target "$GITHUB_SHA" --prerelease --title "VideoLingo Live V0.3 (Android test build)" --notes "OCR, experimental automatic audio-language selection, subtitle appearance, opt-in local history and session SRT export. Unit tests and debug APK signature checked by CI. Phone runtime and model accuracy unverified. Independent debug signing may require uninstalling V0.2 first."
+            gh release create v0.3.1-debug dist/VideoLingoLive-V0.3.1.apk --target "$GITHUB_SHA" --prerelease --title "VideoLingo Live V0.3.1 (Audio diagnostic test build)" --notes "Audio format fallback, resampling, on-device diagnostic counters, manual English default, OCR and subtitles. Unit tests and debug APK signature checked by CI. Phone runtime and model accuracy unverified. Independent debug signing may require uninstalling V0.2 first."
           fi

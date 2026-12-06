@@ -38,6 +38,8 @@ class CaptureService : Service() {
     private var cleaned=false
     private var startMs=0L
     private var keepHistory=false
+    @Volatile private var lastStatus=""
+    private fun diagnostic(value:String){lastStatus=value;getSharedPreferences("diagnostics",MODE_PRIVATE).edit().putString("last",value).apply()}
     private fun elapsed()=(SystemClock.elapsedRealtime()-startMs).coerceAtLeast(0)
     private val callback=object:MediaProjection.Callback(){
         override fun onStop(){shutdown()}
@@ -65,6 +67,7 @@ class CaptureService : Service() {
             val p=getSystemService(MediaProjectionManager::class.java).getMediaProjection(intent.getIntExtra("result",0),grant)?:error("系统授权无效")
             projection=p;p.registerCallback(callback,main)
             showOverlay(intent)
+            getSharedPreferences("diagnostics",MODE_PRIVATE).edit().clear().apply()
             startMs=SystemClock.elapsedRealtime()
             keepHistory=intent.getBooleanExtra("history",false)
             if(keepHistory)History.clear(this)
@@ -79,13 +82,29 @@ class CaptureService : Service() {
                 display("等待画面底部字幕…")
             }else{
                 val config=AudioPlaybackCaptureConfiguration.Builder(p).addMatchingUsage(AudioAttributes.USAGE_MEDIA).addMatchingUsage(AudioAttributes.USAGE_GAME).addMatchingUsage(AudioAttributes.USAGE_UNKNOWN).build()
-                val size=AudioRecord.getMinBufferSize(RATE,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);require(size>0)
-                val r=AudioRecord.Builder().setAudioFormat(AudioFormat.Builder().setSampleRate(RATE).setChannelMask(AudioFormat.CHANNEL_IN_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()).setBufferSizeInBytes(maxOf(size*2,RATE*2)).setAudioPlaybackCaptureConfig(config).build()
-                recorder=r;require(r.state==AudioRecord.STATE_INITIALIZED);r.startRecording();require(r.recordingState==AudioRecord.RECORDSTATE_RECORDING)
+                val r=openRecorder(config)
+                recorder=r
+                diagnostic("音频采集已启动："+r.sampleRate+"Hz，"+r.channelCount+"声道；等待模型加载")
                 captureThread=Thread{captureLoop(r,languages)}.also{it.start()}
             }
-        }catch(e:Exception){Toast.makeText(this,"启动失败："+(e.message?:e.javaClass.simpleName),Toast.LENGTH_LONG).show();shutdown()}
+        }catch(e:Exception){diagnostic("启动失败："+e.message);Toast.makeText(this,"启动失败："+(e.message?:e.javaClass.simpleName),Toast.LENGTH_LONG).show();shutdown()}
         return START_NOT_STICKY
+    }
+    private fun openRecorder(config:AudioPlaybackCaptureConfiguration):AudioRecord {
+        var last="未知错误"
+        for((rate,mask) in listOf(48000 to AudioFormat.CHANNEL_IN_STEREO,48000 to AudioFormat.CHANNEL_IN_MONO,16000 to AudioFormat.CHANNEL_IN_MONO,44100 to AudioFormat.CHANNEL_IN_STEREO,44100 to AudioFormat.CHANNEL_IN_MONO)){
+            var candidate:AudioRecord?=null
+            try{
+                val size=AudioRecord.getMinBufferSize(rate,mask,AudioFormat.ENCODING_PCM_16BIT)
+                require(size>0){"缓冲区不可用"}
+                val r=AudioRecord.Builder().setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(mask).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()).setBufferSizeInBytes(maxOf(size*2,rate*2)).setAudioPlaybackCaptureConfig(config).build()
+                candidate=r
+                require(r.state==AudioRecord.STATE_INITIALIZED){"初始化失败"}
+                r.startRecording();require(r.recordingState==AudioRecord.RECORDSTATE_RECORDING){"录音启动失败"}
+                return r
+            }catch(e:Exception){last=e.message?:e.javaClass.simpleName;runCatching{candidate?.release()}}
+        }
+        error("所有音频格式均无法启动："+last)
     }
     private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
     private fun showOverlay(i:Intent){
@@ -107,13 +126,15 @@ class CaptureService : Service() {
             display("正在加载本机语音模型…")
             for(l in languages){if(!running)return;val m=Model(Models.path(filesDir,l).absolutePath);models.add(m);val rec=Recognizer(m,RATE.toFloat());rec.setWords(true);recognizers[l]=rec}
             val auto=languages.size>1
-            val pcm=ShortArray(1600);var quiet=0;var samples=0;var start=elapsed()
+            val converter=PcmConverter(r.sampleRate,r.channelCount);val raw=ShortArray(maxOf(1,r.sampleRate/10)*r.channelCount);var quiet=0;var samples=0;var start=elapsed();var blocks=0;var heard=0;var recognized=0
             val chunks=languages.associateWith{mutableListOf<Guess>()}
             display(if(auto)"自动识别声音语言（实验性）…" else "等待视频声音…")
             while(running){
-                val n=r.read(pcm,0,pcm.size,AudioRecord.READ_BLOCKING);if(n<0)error("音频读取失败");if(n==0)continue
+                val read=r.read(raw,0,raw.size,AudioRecord.READ_BLOCKING);if(read<0)error("音频读取失败 "+read);if(read==0)continue
+                val pcm=converter.convert(raw,read);val n=pcm.size;if(n==0)continue
                 val energy=(0 until n).sumOf{abs(pcm[it].toInt()).toLong()}/n
-                quiet=if(energy<35)quiet+1 else 0;samples+=n
+                quiet=if(energy<35)quiet+1 else 0;samples+=n;blocks++;if(energy>=35)heard++
+                if(blocks%20==0)diagnostic("采集 "+r.sampleRate+"Hz/"+r.channelCount+"声道；音频幅度 "+energy+"；有效声音块 "+heard+"/"+blocks+"；已识别段 "+recognized+"；"+if(quiet>=40)"持续静音或来源不允许采集" else "处理中")
                 if(auto){
                     for((l,rec) in recognizers)if(rec.acceptWaveForm(pcm,n))chunks.getValue(l).add(parse(rec.result,l))
                     if(samples>=RATE*6){
@@ -123,18 +144,18 @@ class CaptureService : Service() {
                             val g=Guess(l,list.joinToString(" "){it.text}.trim(),score,words);list.clear();g
                         }
                         val chosen=CaptionLogic.choose(candidates);val end=elapsed()
-                        if(chosen!=null)enqueue(Utterance(start,end,chosen.text,chosen.lang)) else if(quiet<60)display("语言判断不确定，请尝试手动选择")
+                        if(chosen!=null){recognized++;enqueue(Utterance(start,end,chosen.text,chosen.lang))} else if(quiet<60)display("语言判断不确定，请停止后手动选择视频语言")
                         samples=0;start=end
                     }
                 }else{
                     val l=languages.first();val rec=recognizers.getValue(l)
                     val ended=rec.acceptWaveForm(pcm,n);val forced=!ended&&samples>=RATE*8
-                    if(ended||forced){val g=parse(if(ended)rec.result else rec.finalResult,l);if(forced)rec.reset();val end=elapsed();enqueue(Utterance(start,end,g.text,l));samples=0;start=end}
+                    if(ended||forced){val g=parse(if(ended)rec.result else rec.finalResult,l);if(forced)rec.reset();val end=elapsed();if(g.text.isNotBlank()){recognized++;enqueue(Utterance(start,end,g.text,l))}else if(energy>=35)display("已收到声音，暂未识别出文字");samples=0;start=end}
                 }
-                if(quiet==80)display("未检测到可采集声音")
+                if(quiet==40)display("未检测到可采集声音：请播放视频或更换允许采集的APP")
             }
-        }catch(e:Exception){if(running)main.post{Toast.makeText(this,"采集或模型失败："+e.message,Toast.LENGTH_LONG).show();shutdown()}}
-        catch(e:LinkageError){if(running)main.post{Toast.makeText(this,"本机识别库加载失败",Toast.LENGTH_LONG).show();shutdown()}}
+        }catch(e:Exception){if(running)main.post{diagnostic("采集或模型失败："+e.message);Toast.makeText(this,"采集或模型失败："+e.message,Toast.LENGTH_LONG).show();shutdown()}}
+        catch(e:LinkageError){if(running)main.post{diagnostic("本机识别库加载失败："+e.message);Toast.makeText(this,"本机识别库加载失败",Toast.LENGTH_LONG).show();shutdown()}}
         finally{recognizers.values.forEach{runCatching{it.close()}};models.forEach{runCatching{it.close()}};runCatching{r.release()}}
     }
     private fun translateLoop(bilingual:Boolean){
@@ -146,11 +167,12 @@ class CaptureService : Service() {
                     val t=translators.getOrPut(u.lang){Translation.getClient(TranslatorOptions.Builder().setSourceLanguage(u.lang).setTargetLanguage(TranslateLanguage.CHINESE).build())}
                     val translated=Tasks.await(t.translate(u.text),30,TimeUnit.SECONDS)
                     if(running&&translated.isNotBlank()){
+                        getSharedPreferences("diagnostics",MODE_PRIVATE).edit().putString("translation","已成功翻译至少一段（不保存内容）").apply()
                         val name=when(u.lang){"en"->"英语";"ja"->"日语";else->"韩语"}
                         display("["+name+"] "+if(bilingual)u.text+"\n"+translated else translated)
                         if(keepHistory)History.add(this,Caption(u.start,u.end,u.text,translated,u.lang))
                     }
-                }catch(e:InterruptedException){break}catch(e:Exception){if(running)display("本机翻译失败，请检查语言模型")}
+                }catch(e:InterruptedException){break}catch(e:Exception){if(running){getSharedPreferences("diagnostics",MODE_PRIVATE).edit().putString("translation","翻译失败："+e.javaClass.simpleName).apply();display("本机翻译失败，请检查语言模型")}}
             }
         }catch(e:InterruptedException){}finally{translators.values.forEach{runCatching{it.close()}}}
     }

@@ -45,10 +45,10 @@ class MainActivity : Activity() {
         fun button(s:String,action:()->Unit)=Button(this).apply{text=s;setOnClickListener{action()};page.addView(this,ViewGroup.LayoutParams(-1,-2))}
         fun spinner(items:Array<String>,selected:Int=0)=Spinner(this).apply{adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,items);page.addView(this);setSelection(selected.coerceIn(0,items.size-1))}
         fun slider(maximum:Int,initial:Int)=SeekBar(this).apply{max=maximum;progress=initial.coerceIn(0,maximum);page.addView(this)}
-        text("VideoLingo Live",29f);text("0.3 字幕增强测试版")
+        text("VideoLingo Live",29f);text("0.3.1 声音兼容与诊断测试版")
         text("翻译模式")
         mode=spinner(arrayOf("声音翻译（自动识别为实验性）","画面 OCR 字幕翻译"))
-        language=spinner(arrayOf("自动识别","英语 → 中文","日语 → 中文","韩语 → 中文"))
+        language=spinner(arrayOf("自动识别","英语 → 中文","日语 → 中文","韩语 → 中文"),1)
         text("声音模式需语音模型；自动声音模式需安装全部三种。OCR 不需 Vosk 模型，只识别画面底部字幕区，首次需翻译模型。")
         modelLanguage=spinner(arrayOf("英语语音模型","日语语音模型","韩语语音模型"))
         button("下载所选官方语音模型"){ val id=Models.ids.getValue(modelCodes[modelLanguage.selectedItemPosition]);startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://alphacephei.com/vosk/models/"+id+".zip"))) }
@@ -64,6 +64,7 @@ class MainActivity : Activity() {
         start=button("准备模型并开始翻译"){prepare()}
         button("停止翻译"){stopService(Intent(this,CaptureService::class.java));status.text="已请求停止"}
         status=text("等待操作")
+        button("查看声音诊断"){val d=getSharedPreferences("diagnostics",MODE_PRIVATE);val models=modelCodes.joinToString(" / "){it+":"+if(Models.ready(Models.path(filesDir,it)))"已安装" else "未安装"};AlertDialog.Builder(this).setTitle("声音诊断").setMessage(models+"\n"+d.getString("last","尚未采集")+"\n"+d.getString("translation","尚无翻译结果")).setPositiveButton("关闭",null).show()}
         button("查看字幕历史"){val rows=History.read(this);AlertDialog.Builder(this).setTitle("本机最近一次保存的字幕").setMessage(if(rows.isEmpty())"暂无记录" else rows.takeLast(80).joinToString("\n\n"){CaptionLogic.stamp(it.start)+"  "+it.lang+"\n"+it.source+"\n"+it.translated}).setPositiveButton("关闭",null).show()}
         button("导出 SRT"){val rows=History.read(this);if(rows.isEmpty()){status.text="没有可导出的字幕";return@button};exportText=CaptionLogic.srt(rows,bilingual.isChecked);startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply{type="application/x-subrip";addCategory(Intent.CATEGORY_OPENABLE);putExtra(Intent.EXTRA_TITLE,"VideoLingo-session.srt")},30)}
         button("清除历史"){if(CaptureService.active){status.text="请先停止翻译";return@button};AlertDialog.Builder(this).setMessage("删除本机保存的字幕？").setPositiveButton("删除"){_,_->History.clear(this);status.text="已清除"}.setNegativeButton("取消",null).show()}
