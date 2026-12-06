@@ -1,0 +1,32 @@
+name: Publish existing APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/publish-apk.yml'
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Retrieve verified build
+        run: |
+          gh run download 47681308448 --name VideoLingoLive-arm64-debug --dir dist
+          test -s dist/app-debug.apk
+          mv dist/app-debug.apk dist/VideoLingoLive-V0.2.apk
+          sha256sum dist/VideoLingoLive-V0.2.apk
+      - name: Publish prerelease
+        run: |
+          if gh release view v0.2-debug >/dev/null 2>&1; then
+            echo "Release already exists; not overwriting."
+            gh release view v0.2-debug --json url,assets
+          else
+            gh release create v0.2-debug dist/VideoLingoLive-V0.2.apk --target fd432eec29252d49171d56b5c8d2c39730fe656f --prerelease --title "VideoLingo Live V0.2 (Android test build)" --notes "ARM64 Android debug APK from successful build 47681308448. Signature checked by build workflow. Actual phone installation and offline translation remain unverified. Language models must be downloaded separately."
+          fi
