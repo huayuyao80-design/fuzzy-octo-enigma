@@ -1,0 +1,2 @@
+PASS: 8 scenarios; model ZIP handling only; no AI/Android runtime tested
+PASS: YAML parse (8 steps) and manifest XML syntax parsing only
