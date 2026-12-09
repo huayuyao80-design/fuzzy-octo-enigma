@@ -7,7 +7,11 @@ import java.util.zip.ZipInputStream
 object Models {
     val ids = linkedMapOf("en" to "vosk-model-small-en-us-0.15", "ja" to "vosk-model-small-ja-0.22", "ko" to "vosk-model-small-ko-0.22")
     fun path(root: File, lang: String) = File(root, ids.getValue(lang))
-    fun ready(dir: File) = listOf("am/final.mdl", "conf/model.conf", "conf/mfcc.conf", "graph/words.txt").all { File(dir,it).let { f -> f.isFile && f.length()>0 } } || (listOf("am/final.mdl", "conf/model.conf", "conf/mfcc.conf", "graph/HCLr.fst", "graph/Gr.fst").all { File(dir,it).let { f -> f.isFile && f.length()>0 } })
+    fun ready(dir: File):Boolean {
+        fun exists(name:String)=File(dir,name).let{it.isFile&&it.length()>0}
+        return listOf("am/final.mdl","conf/model.conf","conf/mfcc.conf").all{exists(it)} &&
+            (exists("graph/HCLG.fst") || (exists("graph/HCLr.fst")&&exists("graph/Gr.fst")))
+    }
     // Only the selected official model root is accepted. No archive paths escape staging.
     @Synchronized fun install(root: File, lang: String, input: InputStream) {
         val id=ids.getValue(lang); root.mkdirs(); val dest=path(root,lang)

@@ -45,14 +45,14 @@ class MainActivity : Activity() {
         fun button(s:String,action:()->Unit)=Button(this).apply{text=s;setOnClickListener{action()};page.addView(this,ViewGroup.LayoutParams(-1,-2))}
         fun spinner(items:Array<String>,selected:Int=0)=Spinner(this).apply{adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,items);page.addView(this);setSelection(selected.coerceIn(0,items.size-1))}
         fun slider(maximum:Int,initial:Int)=SeekBar(this).apply{max=maximum;progress=initial.coerceIn(0,maximum);page.addView(this)}
-        text("VideoLingo Live",29f);text("0.3.1 声音兼容与诊断测试版")
+        text("VideoLingo Live",29f);text("0.3.2 内置语音模型测试版")
         text("翻译模式")
         mode=spinner(arrayOf("声音翻译（自动识别为实验性）","画面 OCR 字幕翻译"))
         language=spinner(arrayOf("自动识别","英语 → 中文","日语 → 中文","韩语 → 中文"),1)
-        text("声音模式需语音模型；自动声音模式需安装全部三种。OCR 不需 Vosk 模型，只识别画面底部字幕区，首次需翻译模型。")
+        text("发行版内置英语、日语、韩语语音模型，点击开始自动安装，无需浏览器下载 ZIP。首次仍需联网准备 Google 文字翻译模型。OCR 不需语音模型。")
         modelLanguage=spinner(arrayOf("英语语音模型","日语语音模型","韩语语音模型"))
-        button("下载所选官方语音模型"){ val id=Models.ids.getValue(modelCodes[modelLanguage.selectedItemPosition]);startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://alphacephei.com/vosk/models/"+id+".zip"))) }
-        install=button("导入语音模型 ZIP"){ if(!busy&&!CaptureService.active){pendingModel=modelCodes[modelLanguage.selectedItemPosition];startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},20)} }
+        button("备用：下载官方语音模型"){ val id=Models.ids.getValue(modelCodes[modelLanguage.selectedItemPosition]);startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://alphacephei.com/vosk/models/"+id+".zip"))) }
+        install=button("备用：手动导入语音模型 ZIP"){ if(!busy&&!CaptureService.active){pendingModel=modelCodes[modelLanguage.selectedItemPosition];startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},20)} }
         text("悬浮字幕设置")
         bilingual=CheckBox(this).apply{text="显示原文和中文";isChecked=p.getBoolean("bilingual",true);page.addView(this)}
         saveHistory=CheckBox(this).apply{text="保存本次字幕历史（仅本机，最多500条）";isChecked=false;page.addView(this)}
@@ -75,7 +75,7 @@ class MainActivity : Activity() {
         if(busy||CaptureService.active)return
         val code=codes[language.selectedItemPosition];val ocr=mode.selectedItemPosition==1
         val required=if(code=="auto")modelCodes else listOf(code)
-        if(!ocr && required.any{!Models.ready(Models.path(filesDir,it))}){status.text="请导入所需语音模型："+required.joinToString();return}
+        
         if(!Settings.canDrawOverlays(this)){status.text="请先授权悬浮字幕";return}
         if(!ocr && checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),10);status.text="授权后再次开始";return}
         if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED && !getPreferences(0).getBoolean("asked",false)){getPreferences(0).edit().putBoolean("asked",true).apply();requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),11);return}
@@ -88,9 +88,26 @@ class MainActivity : Activity() {
             if(index>=required.size){pending=config;setBusy(false);status.text="模型就绪，请授权系统采集";startActivityForResult(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent(),12);return}
             val l=required[index];status.text="检查翻译模型 "+l+"…"
             val t=Translation.getClient(TranslatorOptions.Builder().setSourceLanguage(l).setTargetLanguage(TranslateLanguage.CHINESE).build())
-            t.downloadModelIfNeeded(DownloadConditions.Builder().requireWifi().build()).addOnCompleteListener{task->t.close();if(isDestroyed||isFinishing)return@addOnCompleteListener;if(task.isSuccessful)next(index+1)else{setBusy(false);status.text="翻译模型未就绪，请检查 Wi-Fi 及模型服务"}}
+            t.downloadModelIfNeeded(DownloadConditions.Builder().build()).addOnCompleteListener{task->t.close();if(isDestroyed||isFinishing)return@addOnCompleteListener;if(task.isSuccessful)next(index+1)else{setBusy(false);status.text="文字翻译模型 "+l+" 下载失败："+(task.exception?.message?:task.exception?.javaClass?.simpleName?:"未知错误")+"。语音模型无需重新下载。请检查网络或 Google 模型服务。"}}
         }
-        next(0)
+        if(ocr){next(0);return}
+        val missing=required.filter{!Models.ready(Models.path(filesDir,it))}
+        if(missing.isEmpty()){next(0);return}
+        Thread {
+            val result=runCatching {
+                for(l in missing){
+                    val id=Models.ids.getValue(l)
+                    runOnUiThread{if(!isDestroyed)status.text="正在安装内置语音模型："+l+"（无需联网）"}
+                    assets.open("voice/"+id+".zip").use{Models.install(filesDir,l,it)}
+                    check(Models.ready(Models.path(filesDir,l))){"语音模型安装未完成："+l}
+                }
+            }
+            runOnUiThread{
+                if(isDestroyed||isFinishing)return@runOnUiThread
+                if(result.isSuccess){status.text="语音模型已安装，开始检查文字翻译模型";next(0)}
+                else{setBusy(false);status.text="内置语音模型安装失败："+(result.exceptionOrNull()?.message?:"未知错误")+"；请检查存储空间，或使用备用手动导入。"}
+            }
+        }.start()
     }
     @Deprecated("Activity result") override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
         super.onActivityResult(requestCode,resultCode,data)

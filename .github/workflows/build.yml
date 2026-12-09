@@ -7,6 +7,7 @@ on:
       - 'app/**'
       - '*.gradle.kts'
       - 'gradle.properties'
+      - 'scripts/validate_voice_assets.py'
       - '.github/workflows/build.yml'
 permissions:
   contents: read
@@ -31,7 +32,16 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
+      - name: Download and validate official speech models
+        run: |
+          mkdir -p app/src/main/assets/voice
+          for id in vosk-model-small-en-us-0.15 vosk-model-small-ja-0.22 vosk-model-small-ko-0.22; do
+            curl --fail --show-error --silent --location --retry 3 --connect-timeout 20 --max-time 420 "https://alphacephei.com/vosk/models/$id.zip" -o "app/src/main/assets/voice/$id.zip"
+          done
+          python3 scripts/validate_voice_assets.py app/src/main/assets/voice
       - run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
+      - name: Verify bundled model assets in APK
+        run: python3 scripts/validate_voice_assets.py app/src/main/assets/voice app/build/outputs/apk/debug/app-debug.apk
       - name: Verify debug signature
         run: |
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose app/build/outputs/apk/debug/app-debug.apk
@@ -55,10 +65,10 @@ jobs:
           name: VideoLingoLive-arm64-debug
           path: dist
       - run: |
-          mv dist/app-debug.apk dist/VideoLingoLive-V0.3.1.apk
-          sha256sum dist/VideoLingoLive-V0.3.1.apk
-          if gh release view v0.3.1-debug >/dev/null 2>&1; then
-            gh release view v0.3.1-debug --json url,assets
+          mv dist/app-debug.apk dist/VideoLingoLive-V0.3.2.apk
+          sha256sum dist/VideoLingoLive-V0.3.2.apk
+          if gh release view v0.3.2-debug >/dev/null 2>&1; then
+            gh release view v0.3.2-debug --json url,assets
           else
-            gh release create v0.3.1-debug dist/VideoLingoLive-V0.3.1.apk --target "$GITHUB_SHA" --prerelease --title "VideoLingo Live V0.3.1 (Audio diagnostic test build)" --notes "Audio format fallback, resampling, on-device diagnostic counters, manual English default, OCR and subtitles. Unit tests and debug APK signature checked by CI. Phone runtime and model accuracy unverified. Independent debug signing may require uninstalling V0.2 first."
+            gh release create v0.3.2-debug dist/VideoLingoLive-V0.3.2.apk --target "$GITHUB_SHA" --prerelease --title "VideoLingo Live V0.3.2 (Bundled speech models)" --notes "Includes official EN/JA/KO Vosk model ZIPs; automatic local installation. Google text translation models still require initial download. Apache 2.0 Vosk models: https://alphacephei.com/vosk/models. Unit tests and debug APK signature checked by CI. Phone runtime and model accuracy unverified. Independent debug signing may require uninstalling V0.2 first."
           fi
