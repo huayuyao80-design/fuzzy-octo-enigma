@@ -1,0 +1,53 @@
+name: Japanese video speech test
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/japanese-speech-test.yml']
+permissions:
+  contents: read
+jobs:
+  speech-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Download public Japanese video and official Vosk model
+        run: |
+          curl -fL --retry 2 --connect-timeout 20 --max-time 180 -A 'VideoLingo speech test/1.0 (https://github.com/huayuyao80-design/fuzzy-octo-enigma)' 'https://upload.wikimedia.org/wikipedia/commons/4/49/Spoken_Wikinews_-_Japanese_001_170103_Hakone_Ekiden.webm' -o sample.webm
+          curl -fL --retry 2 --connect-timeout 20 --max-time 240 'https://alphacephei.com/vosk/models/vosk-model-small-ja-0.22.zip' -o model.zip
+          unzip -q model.zip
+          ffmpeg -nostdin -hide_banner -y -i sample.webm -vn -ac 1 -ar 16000 -c:a pcm_s16le sample.wav
+          python -m pip install vosk==0.3.45
+      - name: Recognize actual video audio
+        run: |
+          python - <<'PY'
+          import json, wave
+          from vosk import Model, KaldiRecognizer, SetLogLevel
+          SetLogLevel(-1)
+          model = Model("vosk-model-small-ja-0.22")
+          segments=[]
+          with wave.open("sample.wav","rb") as w:
+              assert w.getnchannels()==1 and w.getframerate()==16000
+              rec=KaldiRecognizer(model,16000)
+              rec.SetWords(True)
+              while (data:=w.readframes(1600)):
+                  if rec.AcceptWaveform(data):
+                      segments.append(json.loads(rec.Result()))
+              segments.append(json.loads(rec.FinalResult()))
+          rows=[]
+          for seg in segments:
+              text=seg.get("text","").strip()
+              if not text: continue
+              words=seg.get("result",[])
+              rows.append({"start":words[0]["start"] if words else None,"end":words[-1]["end"] if words else None,"text":text})
+          print("ACTUAL_ASR_JSON="+json.dumps(rows,ensure_ascii=False))
+          with open("transcript.json","w",encoding="utf-8") as f: json.dump(rows,f,ensure_ascii=False,indent=2)
+          assert rows, "No speech recognized"
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: japanese-transcript
+          path: transcript.json
