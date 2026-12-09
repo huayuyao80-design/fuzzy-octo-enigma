@@ -19,8 +19,8 @@ jobs:
           curl -fL --retry 2 --connect-timeout 20 --max-time 180 -A 'VideoLingo speech test/1.0 (https://github.com/huayuyao80-design/fuzzy-octo-enigma)' 'https://upload.wikimedia.org/wikipedia/commons/4/49/Spoken_Wikinews_-_Japanese_001_170103_Hakone_Ekiden.webm' -o sample.webm
           curl -fL --retry 2 --connect-timeout 20 --max-time 240 'https://alphacephei.com/vosk/models/vosk-model-small-ja-0.22.zip' -o model.zip
           unzip -q model.zip
-          ffmpeg -nostdin -hide_banner -y -i sample.webm -vn -ac 1 -ar 16000 -c:a pcm_s16le sample.wav
-          python -m pip install vosk==0.3.45
+          python -m pip install vosk==0.3.45 imageio-ffmpeg==0.6.0
+          "$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')" -nostdin -hide_banner -y -i sample.webm -vn -ac 1 -ar 16000 -c:a pcm_s16le sample.wav
       - name: Recognize actual video audio
         run: |
           python - <<'PY'
