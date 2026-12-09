@@ -1,0 +1,68 @@
+name: Whisper Japanese comparison
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/whisper-comparison.yml']
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Prepare shared audio and engines
+        run: |
+          python -m pip install vosk==0.3.45 imageio-ffmpeg==0.6.0
+          curl -fL --retry 2 --max-time 180 -A 'VideoLingo benchmark/1.0 (https://github.com/huayuyao80-design/fuzzy-octo-enigma)' 'https://upload.wikimedia.org/wikipedia/commons/4/49/Spoken_Wikinews_-_Japanese_001_170103_Hakone_Ekiden.webm' -o sample.webm
+          "$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')" -nostdin -hide_banner -y -i sample.webm -vn -ac 1 -ar 16000 -c:a pcm_s16le sample.wav
+          curl -fL --retry 2 --max-time 240 'https://alphacephei.com/vosk/models/vosk-model-small-ja-0.22.zip' -o model.zip
+          unzip -q model.zip
+          git clone --depth 1 --branch v1.7.6 https://github.com/ggml-org/whisper.cpp.git
+          cmake -S whisper.cpp -B whisper.cpp/build -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON -DGGML_NATIVE=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build whisper.cpp/build --target whisper-cli -j 4
+          for spec in tiny:2827a03e495b1ed3048ef28a6a4620537db4ee51 base:a3733eda680ef76256db5fc5dd9de8629e62c5e7; do
+            model=${spec%:*}; digest=${spec#*:}
+            curl -fL --retry 2 --max-time 240 "https://huggingface.co/ggerganov/whisper.cpp/resolve/c521a4b02f422512d734391fdf08bb08c0862f68/ggml-$model-q5_1.bin" -o "$model.bin"
+            echo "$digest  $model.bin" | sha1sum -c -
+          done
+      - name: Run actual ASR comparison
+        run: |
+          python - <<'PY'
+          import json, subprocess, time, wave, pathlib
+          from vosk import Model, KaldiRecognizer, SetLogLevel
+          SetLogLevel(-1)
+          report={}
+          t=time.perf_counter()
+          model=Model("vosk-model-small-ja-0.22")
+          with wave.open("sample.wav","rb") as w:
+              duration=w.getnframes()/w.getframerate()
+              rec=KaldiRecognizer(model,16000)
+              rows=[]
+              while data:=w.readframes(1600):
+                  if rec.AcceptWaveform(data): rows.append(json.loads(rec.Result()).get("text",""))
+              rows.append(json.loads(rec.FinalResult()).get("text",""))
+          report["vosk"]={"seconds":round(time.perf_counter()-t,3),"language":"ja (manual)","text":" ".join(rows)}
+          print("VOSK_RESULT="+json.dumps(report["vosk"],ensure_ascii=False),flush=True)
+          for name in ["tiny","base"]:
+              t=time.perf_counter()
+              subprocess.run(["whisper.cpp/build/bin/whisper-cli","-m",name+".bin","-f","sample.wav","-l","auto","-t","4","-oj","-of",name],check=True)
+              elapsed=time.perf_counter()-t
+              j=json.loads(pathlib.Path(name+".json").read_text())
+              text="".join(x["text"] for x in j["transcription"])
+              report[name]={"seconds":round(elapsed,3),"language":j.get("result",{}).get("language"),"text":text,"rtf":round(elapsed/duration,3)}
+              print("WHISPER_RESULT_"+name.upper()+"="+json.dumps(report[name],ensure_ascii=False),flush=True)
+          report["duration"]=duration
+          pathlib.Path("comparison.json").write_text(json.dumps(report,ensure_ascii=False,indent=2))
+          print("COMPARISON_JSON="+json.dumps(report,ensure_ascii=False),flush=True)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: whisper-comparison
+          path: |
+            comparison.json
+            tiny.json
+            base.json
