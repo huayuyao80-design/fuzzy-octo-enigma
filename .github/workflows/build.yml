@@ -34,7 +34,20 @@ jobs:
           gradle-version: '8.11.1'
       - name: Prepare native engine and verified multilingual model
         run: |
-          sdkmanager 'ndk;27.2.12479018' 'cmake;3.22.1'
+          if [ ! -x "$ANDROID_HOME/ndk/27.2.12479018/ndk-build" ] || [ ! -x "$ANDROID_HOME/cmake/3.22.1/bin/cmake" ]; then
+            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager 2>/dev/null | head -n 1 || true)"
+            if [ -z "$SDKMANAGER" ]; then
+              curl -fL --retry 3 --max-time 300 https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o "$RUNNER_TEMP/sdk-tools.zip"
+              unzip -q "$RUNNER_TEMP/sdk-tools.zip" -d "$RUNNER_TEMP/sdk-tools"
+              mkdir -p "$ANDROID_HOME/cmdline-tools"
+              mv "$RUNNER_TEMP/sdk-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/videolingo"
+              SDKMANAGER="$ANDROID_HOME/cmdline-tools/videolingo/bin/sdkmanager"
+            fi
+            (yes || true) | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null
+            "$SDKMANAGER" --sdk_root="$ANDROID_HOME" 'ndk;27.2.12479018' 'cmake;3.22.1'
+          fi
+          test -x "$ANDROID_HOME/ndk/27.2.12479018/ndk-build"
+          test -x "$ANDROID_HOME/cmake/3.22.1/bin/cmake"
           git clone --depth 1 --branch v1.7.6 https://github.com/ggml-org/whisper.cpp.git app/src/main/cpp/whisper.cpp
           mkdir -p app/src/main/assets/voice
           curl -fL --retry 3 --max-time 300 'https://huggingface.co/ggerganov/whisper.cpp/resolve/c521a4b02f422512d734391fdf08bb08c0862f68/ggml-base-q5_1.bin' -o app/src/main/assets/voice/ggml-base-q5_1.bin
