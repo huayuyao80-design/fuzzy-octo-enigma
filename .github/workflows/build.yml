@@ -32,16 +32,25 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
-      - name: Download and validate official speech models
+      - name: Prepare native engine and verified multilingual model
         run: |
+          sdkmanager 'ndk;27.2.12479018' 'cmake;3.22.1'
+          git clone --depth 1 --branch v1.7.6 https://github.com/ggml-org/whisper.cpp.git app/src/main/cpp/whisper.cpp
           mkdir -p app/src/main/assets/voice
-          for id in vosk-model-small-en-us-0.15 vosk-model-small-ja-0.22 vosk-model-small-ko-0.22; do
-            curl --fail --show-error --silent --location --retry 3 --connect-timeout 20 --max-time 420 "https://alphacephei.com/vosk/models/$id.zip" -o "app/src/main/assets/voice/$id.zip"
-          done
-          python3 scripts/validate_voice_assets.py app/src/main/assets/voice
+          curl -fL --retry 3 --max-time 300 'https://huggingface.co/ggerganov/whisper.cpp/resolve/c521a4b02f422512d734391fdf08bb08c0862f68/ggml-base-q5_1.bin' -o app/src/main/assets/voice/ggml-base-q5_1.bin
+          echo 'a3733eda680ef76256db5fc5dd9de8629e62c5e7  app/src/main/assets/voice/ggml-base-q5_1.bin' | sha1sum -c -
+          cp app/src/main/cpp/whisper.cpp/LICENSE app/src/main/assets/voice/WHISPER-LICENSE.txt
       - run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
-      - name: Verify bundled model assets in APK
-        run: python3 scripts/validate_voice_assets.py app/src/main/assets/voice app/build/outputs/apk/debug/app-debug.apk
+      - name: Verify packaged native engine and model
+        run: |
+          python3 - <<'PY'
+          import zipfile, hashlib
+          with zipfile.ZipFile("app/build/outputs/apk/debug/app-debug.apk") as z:
+              assert "lib/arm64-v8a/libvideolingo_whisper.so" in z.namelist()
+              with z.open("assets/voice/ggml-base-q5_1.bin") as f:
+                  assert hashlib.file_digest(f,"sha1").hexdigest()=="a3733eda680ef76256db5fc5dd9de8629e62c5e7"
+              assert z.testzip() is None
+          PY
       - name: Verify debug signature
         run: |
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose app/build/outputs/apk/debug/app-debug.apk
@@ -65,10 +74,10 @@ jobs:
           name: VideoLingoLive-arm64-debug
           path: dist
       - run: |
-          mv dist/app-debug.apk dist/VideoLingoLive-V0.3.2.apk
-          sha256sum dist/VideoLingoLive-V0.3.2.apk
-          if gh release view v0.3.2-debug >/dev/null 2>&1; then
-            gh release view v0.3.2-debug --json url,assets
+          mv dist/app-debug.apk dist/VideoLingoLive-V0.4.apk
+          sha256sum dist/VideoLingoLive-V0.4.apk
+          if gh release view v0.4-debug >/dev/null 2>&1; then
+            gh release view v0.4-debug --json url,assets
           else
-            gh release create v0.3.2-debug dist/VideoLingoLive-V0.3.2.apk --target "$GITHUB_SHA" --prerelease --title "VideoLingo Live V0.3.2 (Bundled speech models)" --notes "Includes official EN/JA/KO Vosk model ZIPs; automatic local installation. Google text translation models still require initial download. Apache 2.0 Vosk models: https://alphacephei.com/vosk/models. Unit tests and debug APK signature checked by CI. Phone runtime and model accuracy unverified. Independent debug signing may require uninstalling V0.2 first."
+            gh release create v0.4-debug dist/VideoLingoLive-V0.4.apk --target "$GITHUB_SHA" --prerelease --title "VideoLingo Live V0.4 (Whisper multilingual preview)" --notes "Whisper.cpp v1.7.6 multilingual Base Q5_1; Chinese translation via ML Kit after initial model download. Six-second chunking; handset latency and quality unverified. Unit tests and debug APK signature checked by CI. Phone runtime and model accuracy unverified. Independent debug signing may require uninstalling V0.2 first."
           fi

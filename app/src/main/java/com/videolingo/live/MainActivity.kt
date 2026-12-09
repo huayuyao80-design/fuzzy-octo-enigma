@@ -45,14 +45,13 @@ class MainActivity : Activity() {
         fun button(s:String,action:()->Unit)=Button(this).apply{text=s;setOnClickListener{action()};page.addView(this,ViewGroup.LayoutParams(-1,-2))}
         fun spinner(items:Array<String>,selected:Int=0)=Spinner(this).apply{adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,items);page.addView(this);setSelection(selected.coerceIn(0,items.size-1))}
         fun slider(maximum:Int,initial:Int)=SeekBar(this).apply{max=maximum;progress=initial.coerceIn(0,maximum);page.addView(this)}
-        text("VideoLingo Live",29f);text("0.3.2 内置语音模型测试版")
+        text("VideoLingo Live",29f);text("0.4 Whisper 多语言测试版")
         text("翻译模式")
-        mode=spinner(arrayOf("声音翻译（自动识别为实验性）","画面 OCR 字幕翻译"))
-        language=spinner(arrayOf("自动识别","英语 → 中文","日语 → 中文","韩语 → 中文"),1)
-        text("发行版内置英语、日语、韩语语音模型，点击开始自动安装，无需浏览器下载 ZIP。首次仍需联网准备 Google 文字翻译模型。OCR 不需语音模型。")
-        modelLanguage=spinner(arrayOf("英语语音模型","日语语音模型","韩语语音模型"))
-        button("备用：下载官方语音模型"){ val id=Models.ids.getValue(modelCodes[modelLanguage.selectedItemPosition]);startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://alphacephei.com/vosk/models/"+id+".zip"))) }
-        install=button("备用：手动导入语音模型 ZIP"){ if(!busy&&!CaptureService.active){pendingModel=modelCodes[modelLanguage.selectedItemPosition];startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},20)} }
+        mode=spinner(arrayOf("声音翻译（Whisper）","画面 OCR 字幕翻译"))
+        language=spinner(arrayOf("自动识别","英语 → 中文","日语 → 中文","韩语 → 中文"),0)
+        text("内置 Whisper Base 多语言模型，自动识别英语、日语、韩语；其他识别出的语言暂不翻译。首次仍需下载 Google 文字翻译模型。声音每约6秒分段识别，速度取决于手机。")
+        modelLanguage=spinner(arrayOf("Whisper Base 多语言（内置）"))
+        install=button("检查内置模型"){ if(!busy&&!CaptureService.active){status.text=if(WhisperEngine.ready(filesDir))"Whisper 模型已安装" else "将在首次开始时从 APK 安装"} }
         text("悬浮字幕设置")
         bilingual=CheckBox(this).apply{text="显示原文和中文";isChecked=p.getBoolean("bilingual",true);page.addView(this)}
         saveHistory=CheckBox(this).apply{text="保存本次字幕历史（仅本机，最多500条）";isChecked=false;page.addView(this)}
@@ -64,7 +63,7 @@ class MainActivity : Activity() {
         start=button("准备模型并开始翻译"){prepare()}
         button("停止翻译"){stopService(Intent(this,CaptureService::class.java));status.text="已请求停止"}
         status=text("等待操作")
-        button("查看声音诊断"){val d=getSharedPreferences("diagnostics",MODE_PRIVATE);val models=modelCodes.joinToString(" / "){it+":"+if(Models.ready(Models.path(filesDir,it)))"已安装" else "未安装"};AlertDialog.Builder(this).setTitle("声音诊断").setMessage(models+"\n"+d.getString("last","尚未采集")+"\n"+d.getString("translation","尚无翻译结果")).setPositiveButton("关闭",null).show()}
+        button("查看声音诊断"){val d=getSharedPreferences("diagnostics",MODE_PRIVATE);val models="Whisper Base："+if(WhisperEngine.ready(filesDir))"已安装" else "尚未解压";AlertDialog.Builder(this).setTitle("声音诊断").setMessage(models+"\n"+d.getString("last","尚未采集")+"\n"+d.getString("translation","尚无翻译结果")).setPositiveButton("关闭",null).show()}
         button("查看字幕历史"){val rows=History.read(this);AlertDialog.Builder(this).setTitle("本机最近一次保存的字幕").setMessage(if(rows.isEmpty())"暂无记录" else rows.takeLast(80).joinToString("\n\n"){CaptionLogic.stamp(it.start)+"  "+it.lang+"\n"+it.source+"\n"+it.translated}).setPositiveButton("关闭",null).show()}
         button("导出 SRT"){val rows=History.read(this);if(rows.isEmpty()){status.text="没有可导出的字幕";return@button};exportText=CaptionLogic.srt(rows,bilingual.isChecked);startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply{type="application/x-subrip";addCategory(Intent.CATEGORY_OPENABLE);putExtra(Intent.EXTRA_TITLE,"VideoLingo-session.srt")},30)}
         button("清除历史"){if(CaptureService.active){status.text="请先停止翻译";return@button};AlertDialog.Builder(this).setMessage("删除本机保存的字幕？").setPositiveButton("删除"){_,_->History.clear(this);status.text="已清除"}.setNegativeButton("取消",null).show()}
@@ -91,24 +90,18 @@ class MainActivity : Activity() {
             t.downloadModelIfNeeded(DownloadConditions.Builder().build()).addOnCompleteListener{task->t.close();if(isDestroyed||isFinishing)return@addOnCompleteListener;if(task.isSuccessful)next(index+1)else{setBusy(false);status.text="文字翻译模型 "+l+" 下载失败："+(task.exception?.message?:task.exception?.javaClass?.simpleName?:"未知错误")+"。语音模型无需重新下载。请检查网络或 Google 模型服务。"}}
         }
         if(ocr){next(0);return}
-        val missing=required.filter{!Models.ready(Models.path(filesDir,it))}
-        if(missing.isEmpty()){next(0);return}
+        if(WhisperEngine.ready(filesDir)){next(0);return}
+        status.text="正在安装内置 Whisper 模型（无需联网）"
         Thread {
-            val result=runCatching {
-                for(l in missing){
-                    val id=Models.ids.getValue(l)
-                    runOnUiThread{if(!isDestroyed)status.text="正在安装内置语音模型："+l+"（无需联网）"}
-                    assets.open("voice/"+id+".zip").use{Models.install(filesDir,l,it)}
-                    check(Models.ready(Models.path(filesDir,l))){"语音模型安装未完成："+l}
-                }
-            }
+            val result=runCatching{WhisperEngine.install(this)}
             runOnUiThread{
                 if(isDestroyed||isFinishing)return@runOnUiThread
-                if(result.isSuccess){status.text="语音模型已安装，开始检查文字翻译模型";next(0)}
-                else{setBusy(false);status.text="内置语音模型安装失败："+(result.exceptionOrNull()?.message?:"未知错误")+"；请检查存储空间，或使用备用手动导入。"}
+                if(result.isSuccess)next(0)
+                else{setBusy(false);status.text="Whisper 模型安装失败："+result.exceptionOrNull()?.message}
             }
         }.start()
     }
+
     @Deprecated("Activity result") override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
         super.onActivityResult(requestCode,resultCode,data)
         if(resultCode!=RESULT_OK||data==null){pending=null;pendingModel=null;exportText="";status.text="已取消";return}

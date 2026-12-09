@@ -15,9 +15,6 @@ import android.view.Gravity
 import android.view.WindowManager
 import android.widget.TextView
 import android.widget.Toast
-import org.json.JSONObject
-import org.vosk.Model
-import org.vosk.Recognizer
 import com.google.mlkit.nl.translate.*
 import com.google.android.gms.tasks.Tasks
 import java.util.concurrent.TimeUnit
@@ -34,6 +31,9 @@ class CaptureService : Service() {
     private var ocrEngine:OcrEngine?=null
     private var captureThread:Thread?=null
     private var translateThread:Thread?=null
+    private var speechThread:Thread?=null
+    private data class AudioChunk(val start:Long,val end:Long,val pcm:ShortArray)
+    private val audioQueue=ArrayBlockingQueue<AudioChunk>(2)
     @Volatile private var running=false
     private var cleaned=false
     private var startMs=0L
@@ -62,7 +62,7 @@ class CaptureService : Service() {
             val bilingual=intent.getBooleanExtra("bilingual",true)
             val languages=if(lang=="auto")Models.ids.keys.toList()else listOf(lang)
             require(languages.all{it in Models.ids})
-            if(!ocr)require(languages.all{Models.ready(Models.path(filesDir,it))}){"模型未安装"}
+            if(!ocr)require(WhisperEngine.ready(filesDir)){"Whisper 模型未安装"}
             @Suppress("DEPRECATION") val grant=intent.getParcelableExtra<Intent>("grant")?:error("缺少系统授权")
             val p=getSystemService(MediaProjectionManager::class.java).getMediaProjection(intent.getIntExtra("result",0),grant)?:error("系统授权无效")
             projection=p;p.registerCallback(callback,main)
@@ -85,7 +85,8 @@ class CaptureService : Service() {
                 val r=openRecorder(config)
                 recorder=r
                 diagnostic("音频采集已启动："+r.sampleRate+"Hz，"+r.channelCount+"声道；等待模型加载")
-                captureThread=Thread{captureLoop(r,languages)}.also{it.start()}
+                speechThread=Thread{speechLoop(lang)}.also{it.start()}
+                captureThread=Thread{captureLoop(r)}.also{it.start()}
             }
         }catch(e:Exception){diagnostic("启动失败："+e.message);Toast.makeText(this,"启动失败："+(e.message?:e.javaClass.simpleName),Toast.LENGTH_LONG).show();shutdown()}
         return START_NOT_STICKY
@@ -115,48 +116,52 @@ class CaptureService : Service() {
     }
     private fun display(s:String){main.post{if(running)overlay?.text=s}}
     private fun enqueue(u:Utterance){if(running&&u.text.isNotBlank()){if(!queue.offer(u)){queue.poll();queue.offer(u)}}}
-    private fun parse(result:String,lang:String):Guess{
-        val j=JSONObject(result);val a=j.optJSONArray("result");var total=0.0;val count=a?.length()?:0
-        for(k in 0 until count)total+=a!!.getJSONObject(k).optDouble("conf",0.0)
-        return Guess(lang,j.optString("text").trim(),if(count==0)0.0 else total/count,count)
-    }
-    private fun captureLoop(r:AudioRecord,languages:List<String>){
-        val models=mutableListOf<Model>();val recognizers=linkedMapOf<String,Recognizer>()
+    private fun captureLoop(r:AudioRecord){
         try{
-            display("正在加载本机语音模型…")
-            for(l in languages){if(!running)return;val m=Model(Models.path(filesDir,l).absolutePath);models.add(m);val rec=Recognizer(m,RATE.toFloat());rec.setWords(true);recognizers[l]=rec}
-            val auto=languages.size>1
-            val converter=PcmConverter(r.sampleRate,r.channelCount);val raw=ShortArray(maxOf(1,r.sampleRate/10)*r.channelCount);var quiet=0;var samples=0;var start=elapsed();var blocks=0;var heard=0;var recognized=0
-            val chunks=languages.associateWith{mutableListOf<Guess>()}
-            display(if(auto)"自动识别声音语言（实验性）…" else "等待视频声音…")
+            val converter=PcmConverter(r.sampleRate,r.channelCount)
+            val raw=ShortArray(maxOf(1,r.sampleRate/10)*r.channelCount)
+            val chunk=ShortArray(RATE*6)
+            var used=0;var heard=0;var blocks=0;var quiet=0;var chunkStart=elapsed();var chunkEnergy=0L;var dropped=0
             while(running){
-                val read=r.read(raw,0,raw.size,AudioRecord.READ_BLOCKING);if(read<0)error("音频读取失败 "+read);if(read==0)continue
-                val pcm=converter.convert(raw,read);val n=pcm.size;if(n==0)continue
-                val energy=(0 until n).sumOf{abs(pcm[it].toInt()).toLong()}/n
-                quiet=if(energy<35)quiet+1 else 0;samples+=n;blocks++;if(energy>=35)heard++
-                if(blocks%20==0)diagnostic("采集 "+r.sampleRate+"Hz/"+r.channelCount+"声道；音频幅度 "+energy+"；有效声音块 "+heard+"/"+blocks+"；已识别段 "+recognized+"；"+if(quiet>=40)"持续静音或来源不允许采集" else "处理中")
-                if(auto){
-                    for((l,rec) in recognizers)if(rec.acceptWaveForm(pcm,n))chunks.getValue(l).add(parse(rec.result,l))
-                    if(samples>=RATE*6){
-                        val candidates=recognizers.map{(l,rec)->
-                            val list=chunks.getValue(l);list.add(parse(rec.finalResult,l));rec.reset()
-                            val words=list.sumOf{it.words};val score=if(words>0)list.sumOf{it.confidence*it.words}/words else 0.0
-                            val g=Guess(l,list.joinToString(" "){it.text}.trim(),score,words);list.clear();g
+                val count=r.read(raw,0,raw.size,AudioRecord.READ_BLOCKING)
+                if(count<0)error("音频读取失败 "+count)
+                if(count==0)continue
+                val pcm=converter.convert(raw,count);if(pcm.isEmpty())continue
+                val energy=pcm.sumOf{abs(it.toInt()).toLong()}/pcm.size
+                blocks++;if(energy>=35)heard++
+                quiet=if(energy<35)quiet+1 else 0
+                if(blocks%20==0)diagnostic("采集 "+r.sampleRate+"Hz；幅度 "+energy+"；有效块 "+heard+"/"+blocks+"；等待识别 "+audioQueue.size+"；丢弃过期段 "+dropped)
+                if(quiet==40)display("未检测到可采集声音")
+                for(v in pcm){
+                    chunk[used++]=v;chunkEnergy+=abs(v.toInt()).toLong()
+                    if(used==chunk.size){
+                        val end=elapsed()
+                        if(chunkEnergy/used>=35){
+                            val item=AudioChunk(chunkStart,end,chunk.copyOf())
+                            if(!audioQueue.offer(item)){audioQueue.poll();dropped++;audioQueue.offer(item)}
                         }
-                        val chosen=CaptionLogic.choose(candidates);val end=elapsed()
-                        if(chosen!=null){recognized++;enqueue(Utterance(start,end,chosen.text,chosen.lang))} else if(quiet<60)display("语言判断不确定，请停止后手动选择视频语言")
-                        samples=0;start=end
+                        used=0;chunkEnergy=0;chunkStart=end
                     }
-                }else{
-                    val l=languages.first();val rec=recognizers.getValue(l)
-                    val ended=rec.acceptWaveForm(pcm,n);val forced=!ended&&samples>=RATE*8
-                    if(ended||forced){val g=parse(if(ended)rec.result else rec.finalResult,l);if(forced)rec.reset();val end=elapsed();if(g.text.isNotBlank()){recognized++;enqueue(Utterance(start,end,g.text,l))}else if(energy>=35)display("已收到声音，暂未识别出文字");samples=0;start=end}
                 }
-                if(quiet==40)display("未检测到可采集声音：请播放视频或更换允许采集的APP")
             }
-        }catch(e:Exception){if(running)main.post{diagnostic("采集或模型失败："+e.message);Toast.makeText(this,"采集或模型失败："+e.message,Toast.LENGTH_LONG).show();shutdown()}}
-        catch(e:LinkageError){if(running)main.post{diagnostic("本机识别库加载失败："+e.message);Toast.makeText(this,"本机识别库加载失败",Toast.LENGTH_LONG).show();shutdown()}}
-        finally{recognizers.values.forEach{runCatching{it.close()}};models.forEach{runCatching{it.close()}};runCatching{r.release()}}
+        }catch(e:Exception){if(running)main.post{diagnostic("采集失败："+e.message);display("采集失败："+e.message);shutdown()}}
+        finally{runCatching{r.release()}}
+    }
+    private fun speechLoop(lang:String){
+        try{
+            display("正在加载 Whisper Base…")
+            WhisperEngine(WhisperEngine.path(filesDir)).use{engine->
+                display("Whisper 已就绪，等待视频声音")
+                while(running){
+                    val u=audioQueue.take();if(!running)break
+                    val result=engine.recognize(u.pcm,lang)
+                    if(!running)break
+                    if(result.lang !in listOf("en","ja","ko")){display("识别到 "+result.lang+"，暂不支持该语言的中文翻译");continue}
+                    if(result.text.isNotBlank())enqueue(Utterance(u.start,u.end,result.text,result.lang))
+                }
+            }
+        }catch(e:InterruptedException){}catch(e:Exception){if(running)main.post{diagnostic("Whisper 失败："+e.message);Toast.makeText(this,"Whisper 失败："+e.message,Toast.LENGTH_LONG).show();shutdown()}}
+        catch(e:LinkageError){if(running)main.post{diagnostic("Whisper 本机库加载失败："+e.message);shutdown()}}
     }
     private fun translateLoop(bilingual:Boolean){
         val translators=mutableMapOf<String,Translator>()
@@ -176,6 +181,6 @@ class CaptureService : Service() {
             }
         }catch(e:InterruptedException){}finally{translators.values.forEach{runCatching{it.close()}}}
     }
-    private fun shutdown(){if(cleaned)return;cleaned=true;running=false;active=false;queue.clear();translateThread?.interrupt();ocrEngine?.stop();ocrEngine=null;runCatching{recorder?.stop()};captureThread?.interrupt();if(captureThread==null)runCatching{recorder?.release()};recorder=null;runCatching{projection?.unregisterCallback(callback)};runCatching{projection?.stop()};projection=null;overlay?.let{runCatching{getSystemService(WindowManager::class.java).removeView(it)}};overlay=null;stopForeground(STOP_FOREGROUND_REMOVE);stopSelf()}
+    private fun shutdown(){if(cleaned)return;cleaned=true;running=false;active=false;queue.clear();audioQueue.clear();speechThread?.interrupt();translateThread?.interrupt();ocrEngine?.stop();ocrEngine=null;runCatching{recorder?.stop()};captureThread?.interrupt();if(captureThread==null)runCatching{recorder?.release()};recorder=null;runCatching{projection?.unregisterCallback(callback)};runCatching{projection?.stop()};projection=null;overlay?.let{runCatching{getSystemService(WindowManager::class.java).removeView(it)}};overlay=null;stopForeground(STOP_FOREGROUND_REMOVE);stopSelf()}
     override fun onDestroy(){shutdown();super.onDestroy()}
 }
