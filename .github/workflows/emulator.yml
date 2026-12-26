@@ -1,0 +1,82 @@
+name: Android 16 offline speech and cross-app fixture
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/emulator.yml','app/src/androidTest/**','scripts/bench/android.sh','probe/**']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  api36:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Check Android SDK
+        run: |
+          test -n "$ANDROID_HOME"
+          if [ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" ] || [ ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]; then
+            sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+          fi
+          test -f "$ANDROID_HOME/platforms/android-35/android.jar"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Prepare native engine and verified multilingual model
+        run: |
+          if [ ! -x "$ANDROID_HOME/ndk/27.2.12479018/ndk-build" ] || [ ! -x "$ANDROID_HOME/cmake/3.22.1/bin/cmake" ]; then
+            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager 2>/dev/null | head -n 1 || true)"
+            if [ -z "$SDKMANAGER" ]; then
+              curl -fL --retry 3 --max-time 300 https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o "$RUNNER_TEMP/sdk-tools.zip"
+              unzip -q "$RUNNER_TEMP/sdk-tools.zip" -d "$RUNNER_TEMP/sdk-tools"
+              mkdir -p "$ANDROID_HOME/cmdline-tools"
+              mv "$RUNNER_TEMP/sdk-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/videolingo"
+              SDKMANAGER="$ANDROID_HOME/cmdline-tools/videolingo/bin/sdkmanager"
+            fi
+            (yes || true) | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null
+            "$SDKMANAGER" --sdk_root="$ANDROID_HOME" 'ndk;27.2.12479018' 'cmake;3.22.1'
+          fi
+          test -x "$ANDROID_HOME/ndk/27.2.12479018/ndk-build"
+          test -x "$ANDROID_HOME/cmake/3.22.1/bin/cmake"
+          git clone --depth 1 --branch v1.7.6 https://github.com/ggml-org/whisper.cpp.git app/src/main/cpp/whisper.cpp
+          mkdir -p app/src/main/assets/voice
+          curl -fL --retry 3 --max-time 300 'https://huggingface.co/ggerganov/whisper.cpp/resolve/c521a4b02f422512d734391fdf08bb08c0862f68/ggml-base-q5_1.bin' -o app/src/main/assets/voice/ggml-base-q5_1.bin
+          echo 'a3733eda680ef76256db5fc5dd9de8629e62c5e7  app/src/main/assets/voice/ggml-base-q5_1.bin' | sha1sum -c -
+          cp app/src/main/cpp/whisper.cpp/LICENSE app/src/main/assets/voice/WHISPER-LICENSE.txt
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          pip install sentencepiece==0.2.0 protobuf==5.29.5
+          python scripts/pack_mt.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: reference-data
+          path: fixture
+          github-token: ${{ github.token }}
+          run-id: 51985048885
+      - name: Assemble isolated x86_64 apps
+        run: |
+          mkdir -p app/src/androidTest/assets probe/src/main/assets
+          cp fixture/daily.pcm app/src/androidTest/assets
+          cp fixture/daily.pcm probe/src/main/assets
+          gradle -Pemulator --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest :probe:assembleDebug
+      - name: Enable KVM on disposable runner
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          arch: x86_64
+          target: google_apis
+          ram-size: 4096M
+          disable-animations: true
+          script: bash scripts/bench/android.sh
