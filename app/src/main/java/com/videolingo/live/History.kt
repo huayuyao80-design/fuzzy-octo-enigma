@@ -14,8 +14,9 @@ object History {
         }.getOrDefault(emptyList())
     }
     @Synchronized fun clear(c:Context){prefs(c).edit().remove(KEY).apply()}
-    @Synchronized fun add(c:Context,row:Caption){
-        val rows=(read(c)+row).takeLast(500)
+    fun add(c:Context,row:Caption)=append(c,listOf(row))
+    @Synchronized fun append(c:Context,items:List<Caption>){
+        val rows=(read(c)+items).takeLast(500)
         val a=JSONArray()
         rows.forEach { v -> a.put(JSONObject().put("start",v.start).put("end",v.end).put("source",v.source.take(1000)).put("translated",v.translated.take(1000)).put("lang",v.lang)) }
         prefs(c).edit().putString(KEY,a.toString()).apply()

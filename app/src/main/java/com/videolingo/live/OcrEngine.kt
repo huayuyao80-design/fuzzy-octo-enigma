@@ -15,6 +15,7 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
+import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
 import com.google.mlkit.nl.languageid.LanguageIdentification
 import java.util.concurrent.TimeUnit
@@ -46,6 +47,7 @@ class OcrEngine(private val projection:MediaProjection, private val lang:String,
     }
     private fun client(code:String)=recognizers.getOrPut(code){when(code){
         "ja"->TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
+        "zh"->TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
         "ko"->TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
         else->TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     }}
@@ -68,7 +70,7 @@ class OcrEngine(private val projection:MediaProjection, private val lang:String,
         try {
             val bitmap=crop?:return
             val input=InputImage.fromBitmap(bitmap,0)
-            val choices=if(lang=="auto")listOf("ja","ko","en")else listOf(lang)
+            val choices=if(lang=="auto")listOf("ja","ko","en","zh")else listOf(lang)
             var chosenText="";var chosenLang="";var best=-1
             for(code in choices){
                 if(!running)return
@@ -76,8 +78,8 @@ class OcrEngine(private val projection:MediaProjection, private val lang:String,
                 val raw=result.text.replace(Regex("\\s+")," ").trim().take(500)
                 if(raw.length<2)continue
                 val detected=if(hasKana(raw))"ja" else if(hasHangul(raw))"ko" else Tasks.await(lid.identifyLanguage(raw),5,TimeUnit.SECONDS)
-                val use=if(lang=="auto")detected else lang
-                if(use !in listOf("en","ja","ko") || (lang=="auto"&&code!=use))continue
+                val use=if(lang=="auto")detected.substringBefore("-") else lang
+                if(use !in listOf("en","ja","ko","zh") || (lang=="auto"&&code!=use))continue
                 val score=raw.count{it.isLetterOrDigit()}
                 if(score>best){best=score;chosenText=raw;chosenLang=use}
             }

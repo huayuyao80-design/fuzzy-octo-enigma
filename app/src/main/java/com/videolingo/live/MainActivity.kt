@@ -1,112 +1,264 @@
 package com.videolingo.live
 
 import android.Manifest
-import android.app.Activity
-import android.app.AlertDialog
-import android.content.Intent
+import android.app.*
+import android.content.*
 import android.content.pm.PackageManager
+import android.graphics.*
+import android.graphics.drawable.GradientDrawable
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
-import android.os.Build
-import android.os.Bundle
+import android.os.*
 import android.provider.Settings
-import android.view.ViewGroup
+import android.view.*
 import android.widget.*
-import android.graphics.Color
 import com.google.mlkit.nl.translate.*
 import com.google.mlkit.common.model.DownloadConditions
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 
-class MainActivity : Activity() {
-    private lateinit var language: Spinner
-    private lateinit var mode: Spinner
-    private lateinit var modelLanguage: Spinner
-    private lateinit var bilingual: CheckBox
-    private lateinit var saveHistory: CheckBox
-    private lateinit var status: TextView
-    private lateinit var start: Button
-    private lateinit var install: Button
-    private lateinit var size: SeekBar
-    private lateinit var opacity: SeekBar
-    private lateinit var position: Spinner
-    private lateinit var color: Spinner
+@Suppress("DEPRECATION")
+class MainActivity:Activity(){
+    private val codes=listOf("auto","ja","en","ko","zh")
+    private val p by lazy {getSharedPreferences("appearance",MODE_PRIVATE)}
+    private val main=Handler(Looper.getMainLooper())
+    private val ink=Color.rgb(21,40,59)
+    private val teal=Color.rgb(3,108,102)
+    private lateinit var page:LinearLayout
+    private lateinit var language:Spinner
+    private lateinit var mode:Spinner
+    private lateinit var model:Spinner
+    private lateinit var bilingual:CheckBox
+    private lateinit var save:CheckBox
+    private lateinit var start:Button
+    private lateinit var status:TextView
+    private lateinit var monitor:TextView
+    private lateinit var wave:WaveView
+    private lateinit var size:SeekBar
+    private lateinit var opacity:SeekBar
+    private lateinit var position:Spinner
+    private lateinit var color:Spinner
+    private lateinit var bg:Spinner
     private var busy=false
-    private var pendingModel:String?=null
     private var pending:Intent?=null
+    private var modelImport=0
     private var exportText=""
-    private val codes=listOf("auto","en","ja","ko")
-    private val modelCodes=Models.ids.keys.toList()
     private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
-    override fun onCreate(savedInstanceState:Bundle?) {
-        super.onCreate(savedInstanceState)
-        val page=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(20),dp(36),dp(20),dp(24)); setBackgroundColor(Color.rgb(245,248,252)) }
-        setContentView(ScrollView(this).apply{isFillViewport=true;addView(page)})
-        val p=getSharedPreferences("appearance",MODE_PRIVATE)
-        fun text(s:String,sz:Float=15f)=TextView(this).apply{text=s;textSize=sz;setTextColor(Color.rgb(23,40,62));setPadding(0,dp(8),0,dp(8));page.addView(this)}
-        fun button(s:String,action:()->Unit)=Button(this).apply{text=s;setOnClickListener{action()};page.addView(this,ViewGroup.LayoutParams(-1,-2))}
-        fun spinner(items:Array<String>,selected:Int=0)=Spinner(this).apply{adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,items);page.addView(this);setSelection(selected.coerceIn(0,items.size-1))}
-        fun slider(maximum:Int,initial:Int)=SeekBar(this).apply{max=maximum;progress=initial.coerceIn(0,maximum);page.addView(this)}
-        text("VideoLingo Live",29f);text("0.4 Whisper 多语言测试版")
-        text("翻译模式")
-        mode=spinner(arrayOf("声音翻译（Whisper）","画面 OCR 字幕翻译"))
-        language=spinner(arrayOf("自动识别","英语 → 中文","日语 → 中文","韩语 → 中文"),0)
-        text("内置 Whisper Base 多语言模型，自动识别英语、日语、韩语；其他识别出的语言暂不翻译。首次仍需下载 Google 文字翻译模型。声音每约6秒分段识别，速度取决于手机。")
-        modelLanguage=spinner(arrayOf("Whisper Base 多语言（内置）"))
-        install=button("检查内置模型"){ if(!busy&&!CaptureService.active){status.text=if(WhisperEngine.ready(filesDir))"Whisper 模型已安装" else "将在首次开始时从 APK 安装"} }
-        text("悬浮字幕设置")
-        bilingual=CheckBox(this).apply{text="显示原文和中文";isChecked=p.getBoolean("bilingual",true);page.addView(this)}
-        saveHistory=CheckBox(this).apply{text="保存本次字幕历史（仅本机，最多500条）";isChecked=false;page.addView(this)}
-        text("字体大小：14–32 sp");size=slider(18,p.getInt("size",20)-14)
-        text("背景不透明度：30–100%");opacity=slider(70,p.getInt("opacity",80)-30)
-        color=spinner(arrayOf("白色","黄色","青色"),p.getInt("color",0))
-        position=spinner(arrayOf("屏幕上方（OCR 推荐）","屏幕下方（可能遮挡原字幕）"),p.getInt("position",0))
-        button("授权悬浮字幕"){startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:"+packageName)))}
-        start=button("准备模型并开始翻译"){prepare()}
-        button("停止翻译"){stopService(Intent(this,CaptureService::class.java));status.text="已请求停止"}
-        status=text("等待操作")
-        button("查看声音诊断"){val d=getSharedPreferences("diagnostics",MODE_PRIVATE);val models="Whisper Base："+if(WhisperEngine.ready(filesDir))"已安装" else "尚未解压";AlertDialog.Builder(this).setTitle("声音诊断").setMessage(models+"\n"+d.getString("last","尚未采集")+"\n"+d.getString("translation","尚无翻译结果")).setPositiveButton("关闭",null).show()}
-        button("查看字幕历史"){val rows=History.read(this);AlertDialog.Builder(this).setTitle("本机最近一次保存的字幕").setMessage(if(rows.isEmpty())"暂无记录" else rows.takeLast(80).joinToString("\n\n"){CaptionLogic.stamp(it.start)+"  "+it.lang+"\n"+it.source+"\n"+it.translated}).setPositiveButton("关闭",null).show()}
-        button("导出 SRT"){val rows=History.read(this);if(rows.isEmpty()){status.text="没有可导出的字幕";return@button};exportText=CaptionLogic.srt(rows,bilingual.isChecked);startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply{type="application/x-subrip";addCategory(Intent.CATEGORY_OPENABLE);putExtra(Intent.EXTRA_TITLE,"VideoLingo-session.srt")},30)}
-        button("清除历史"){if(CaptureService.active){status.text="请先停止翻译";return@button};AlertDialog.Builder(this).setMessage("删除本机保存的字幕？").setPositiveButton("删除"){_,_->History.clear(this);status.text="已清除"}.setNegativeButton("取消",null).show()}
-        text("隐私：只采集你授权且系统允许的声音或屏幕，不保存原始声音或截图，不主动上传内容。OCR 可能识别底部其他文字；请选择目标 APP（系统支持时），避免显示私密内容。SRT 时间从本次采集开始计算，不是视频原时间轴。设置在下次开始生效。")
+    private fun message(s:String){status.text=s}
+    private fun notice(s:String){message(s);Toast.makeText(this,s,Toast.LENGTH_SHORT).show()}
+    private fun rounded(fill:Int)=GradientDrawable().apply{setColor(fill);cornerRadius=dp(12).toFloat()}
+    private fun label(s:String,sz:Int=15,bold:Boolean=false)=TextView(this).apply{
+        text=s;textSize=sz.toFloat();setTextColor(if(bold)ink else Color.rgb(66,86,102))
+        if(bold)setTypeface(Typeface.DEFAULT,Typeface.BOLD)
+        setPadding(0,dp(if(bold)16 else 6),0,dp(6));page.addView(this,-1,-2)
     }
-    private fun setBusy(v:Boolean){busy=v;start.isEnabled=!v;install.isEnabled=!v;language.isEnabled=!v;mode.isEnabled=!v;modelLanguage.isEnabled=!v}
-    private fun prepare(){
-        if(busy||CaptureService.active)return
-        val code=codes[language.selectedItemPosition];val ocr=mode.selectedItemPosition==1
-        val required=if(code=="auto")modelCodes else listOf(code)
-        
-        if(!Settings.canDrawOverlays(this)){status.text="请先授权悬浮字幕";return}
-        if(!ocr && checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),10);status.text="授权后再次开始";return}
-        if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED && !getPreferences(0).getBoolean("asked",false)){getPreferences(0).edit().putBoolean("asked",true).apply();requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),11);return}
-        val font=size.progress+14;val alpha=opacity.progress+30;val pos=position.selectedItemPosition;val col=color.selectedItemPosition
-        getSharedPreferences("appearance",MODE_PRIVATE).edit().putBoolean("bilingual",bilingual.isChecked).putInt("size",font).putInt("opacity",alpha).putInt("position",pos).putInt("color",col).apply()
-        val config=Intent(this,CaptureService::class.java).apply{putExtra("lang",code);putExtra("ocr",ocr);putExtra("bilingual",bilingual.isChecked);putExtra("history",saveHistory.isChecked);putExtra("size",font);putExtra("opacity",alpha);putExtra("position",pos);putExtra("color",col)}
-        setBusy(true)
-        fun next(index:Int){
-            if(isDestroyed||isFinishing)return
-            if(index>=required.size){pending=config;setBusy(false);status.text="模型就绪，请授权系统采集";startActivityForResult(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent(),12);return}
-            val l=required[index];status.text="检查翻译模型 "+l+"…"
-            val t=Translation.getClient(TranslatorOptions.Builder().setSourceLanguage(l).setTargetLanguage(TranslateLanguage.CHINESE).build())
-            t.downloadModelIfNeeded(DownloadConditions.Builder().build()).addOnCompleteListener{task->t.close();if(isDestroyed||isFinishing)return@addOnCompleteListener;if(task.isSuccessful)next(index+1)else{setBusy(false);status.text="文字翻译模型 "+l+" 下载失败："+(task.exception?.message?:task.exception?.javaClass?.simpleName?:"未知错误")+"。语音模型无需重新下载。请检查网络或 Google 模型服务。"}}
+    private fun button(title:String,primary:Boolean=false,run:()->Unit)=Button(this).apply{
+        text=title;isAllCaps=false;textSize=16f;setTextColor(if(primary)Color.WHITE else teal)
+        background=rounded(if(primary)teal else Color.WHITE)
+        setOnClickListener{run()}
+        page.addView(this,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(7)})
+    }
+    private fun spinner(a:Array<String>,key:String)=Spinner(this).apply{
+        adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,a)
+        setSelection(p.getInt(key,0).coerceIn(a.indices));page.addView(this,-1,dp(50))
+    }
+    private fun toggle(s:String,value:Boolean)=CheckBox(this).apply{text=s;isChecked=value;page.addView(this,-1,dp(44))}
+    private fun slider(m:Int,n:Int)=SeekBar(this).apply{max=m;progress=n.coerceIn(0,m);page.addView(this,-1,dp(40))}
+    private val tick=object:Runnable{
+        override fun run(){
+            monitor.text=if(CaptureService.active)LiveState.summary() else getSharedPreferences("diagnostics",MODE_PRIVATE).getString("last","采集   等待授权\n识别   待机\n翻译   待机")
+            wave.invalidate()
+            start.isEnabled=!busy && pending==null && !CaptureService.active
+            main.postDelayed(this,250)
         }
-        if(ocr){next(0);return}
-        if(WhisperEngine.ready(filesDir)){next(0);return}
-        status.text="正在安装内置 Whisper 模型（无需联网）"
-        Thread {
-            val result=runCatching{WhisperEngine.install(this)}
-            runOnUiThread{
-                if(isDestroyed||isFinishing)return@runOnUiThread
-                if(result.isSuccess)next(0)
-                else{setBusy(false);status.text="Whisper 模型安装失败："+result.exceptionOrNull()?.message}
+    }
+    override fun onResume(){super.onResume();main.removeCallbacks(tick);main.post(tick)}
+    override fun onPause(){main.removeCallbacks(tick);super.onPause()}
+    override fun onCreate(state:Bundle?){
+        super.onCreate(state)
+        page=LinearLayout(this).apply{
+            orientation=LinearLayout.VERTICAL;setPadding(dp(20),dp(36),dp(20),dp(56));setBackgroundColor(Color.rgb(241,247,248))
+        }
+        val scroll=ScrollView(this).apply{isFillViewport=true;addView(page)}
+        setContentView(scroll)
+        scroll.setOnApplyWindowInsetsListener{_,ins->
+            page.setPadding(dp(20)+ins.systemWindowInsetLeft,dp(14)+ins.systemWindowInsetTop,dp(20)+ins.systemWindowInsetRight,dp(26)+ins.systemWindowInsetBottom);ins
+        }
+        label("VideoLingo   /   LIVE     0.5",23,true)
+        label("日语转中文 · 内置语音识别和翻译模型",14)
+        mode=spinner(arrayOf("内录视频声音","识别画面字幕 · OCR"),"mode")
+        language=spinner(arrayOf("自动识别 → 中文","日语 → 中文","英语 → 中文","韩语 → 中文","中文 · 直接显示"),"language")
+        button("①  授权悬浮字幕"){
+            runCatching{startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:$packageName")))}.onFailure{notice("请在系统设置中允许显示在其他应用上层")}
+        }
+        start=button("②  开始翻译",true){prepare()}
+        button("停止翻译"){pending=null;stopService(Intent(this,CaptureService::class.java));message("已请求停止采集")}
+        status=label("首次使用建议锁定日语。英语和韩语请先准备翻译包。",14)
+        status.setTextColor(teal)
+        wave=WaveView(this);page.addView(wave,-1,dp(45))
+        monitor=label("等待启动",14)
+        monitor.apply{background=rounded(Color.WHITE);setPadding(dp(12),dp(14),dp(12),dp(14));setLineSpacing(dp(5).toFloat(),1f)}
+        label("声音与离线模型",19,true)
+        model=spinner(arrayOf("自动 · 按内存、温度和耗时选择","Whisper Base · 内置","Whisper Small · 选装"),"model")
+        label("自动模式优先保障流畅。长时间静音可能是应用限制内录，可停止后选 OCR。",14)
+        button("校验并修复内置模型"){backgroundTask{
+            VoiceAssets.prepareVoice(this,1){progress(it)}
+            VoiceAssets.prepareMT(this)
+            "内置 Base 和日中翻译包已校验"
+        }}
+        button("离线自测 · 日语翻译成中文"){backgroundTask{
+            VoiceAssets.prepareMT(this)
+            val result=Japanese(VoiceAssets.mtDir(this)).use{it.translate("この電車は東京駅に止まりますか。")}
+            ui{dialog("日中本地翻译","この電車は東京駅に止まりますか。\n\n$result")}
+            "离线翻译已运行"
+        }}
+        button("下载或续传 Small · 约 190 MB"){backgroundTask{
+            SecureFiles.download(VoiceAssets.SMALL_URL,VoiceAssets.voice(this,true),VoiceAssets.SMALL_SHA,VoiceAssets.LIMIT){progress(it)}
+            "Small 校验通过，可在模型设置中选择"
+        }}
+        button("导入本地模型文件"){
+            AlertDialog.Builder(this).setTitle("仅接收校验匹配的模型").setItems(arrayOf(VoiceAssets.BASE,VoiceAssets.SMALL,VoiceAssets.MT)){_,i->
+                modelImport=i;pick(20)
+            }.show()
+        }
+        button("准备英语、韩语或日语备用翻译包"){languagePacks()}
+        button("字幕术语纠正"){terms()}
+        label("悬浮字幕",19,true)
+        bilingual=toggle("显示原文和中文",p.getBoolean("bilingual",true))
+        save=toggle("在本机保存字幕历史（最近 500 条）",false)
+        label("字体大小  14–32 sp");size=slider(18,p.getInt("size",20)-14)
+        label("背景不透明度  30–100%");opacity=slider(70,p.getInt("opacity",80)-30)
+        color=spinner(arrayOf("白色文字","黄色文字","青色文字"),"color")
+        bg=spinner(arrayOf("黑色背景","深蓝背景","墨绿背景"),"bg")
+        position=spinner(arrayOf("屏幕上方 · OCR 推荐","屏幕下方"),"position")
+        label("拖动字幕或移动按钮调整位置。修改设置后重新开始即可生效。")
+        button("查看与复制字幕历史"){history()}
+        button("导出 SRT"){exportSrt()}
+        button("导入旧版 SRT"){pick(31)}
+        button("清除本机历史"){
+            if(CaptureService.active){notice("请先停止翻译");return@button}
+            AlertDialog.Builder(this).setMessage("删除本机保存的字幕？").setPositiveButton("删除"){_,_->History.clear(this);notice("已清除")}.setNegativeButton("取消",null).show()
+        }
+        label("版本与隐私",19,true)
+        button("检查更新 · GitHub Releases"){Updater(this){notice(it)}.checkUpdates()}
+        button("模型与开源说明"){
+            val licenses=runCatching{listOf("NOTICE.txt","LICENSE.txt").joinToString("\n"){File(VoiceAssets.mtDir(this),it).readText()}}.getOrDefault("请先校验内置模型以查看完整授权文本。")
+            dialog("模型与开源说明","Whisper.cpp · MIT\n"+assets.open("voice/WHISPER-LICENSE.txt").bufferedReader().use{it.readText()}+"\nONNX Runtime · MIT\nMarian JA-ZH · NowSub / shun89\n"+licenses)
+        }
+        label("仅在授权期间采集系统允许的音频或画面。原始声音和截图不会保存或上传。字幕历史仅在勾选时保存在本机。SRT 使用采集相对时间，多次保存会接续上次时间轴。仅在需要时联网下载模型或检查更新。",13)
+    }
+    private fun ui(action:()->Unit)=runOnUiThread{if(!isDestroyed&&!isFinishing)action()}
+    private fun progress(s:String){ui{message(s)}}
+    private fun dialog(title:String,text:String){AlertDialog.Builder(this).setTitle(title).setMessage(text).setPositiveButton("关闭",null).show()}
+    private fun backgroundTask(f:()->String){
+        if(busy||pending!=null||CaptureService.active){notice("请先结束当前操作");return}
+        busy=true;message("正在处理…")
+        Thread{
+            val result=runCatching{f()}
+            ui{busy=false;notice(result.getOrElse{"操作失败 · "+(it.message?:it.javaClass.simpleName)})}
+        }.start()
+    }
+    private fun languagePacks(){
+        val choices=arrayOf("英语","韩语","日语备用","全部 · 各自下载")
+        AlertDialog.Builder(this).setTitle("Google 本地翻译模型").setItems(choices){_,i->
+            val langs=listOf("en","ko","ja")
+            val codes=if(i==3)langs else listOf(langs[i])
+            val results=mutableListOf<String>()
+            for(code in codes){
+                val t=Translation.getClient(TranslatorOptions.Builder().setSourceLanguage(code).setTargetLanguage("zh").build())
+                t.downloadModelIfNeeded(DownloadConditions.Builder().build()).addOnCompleteListener{task->
+                    t.close()
+                    results+=choices[langs.indexOf(code)]+if(task.isSuccessful)" 已就绪" else " 失败 · "+task.exception?.message
+                    if(results.size==codes.size)ui{dialog("各语言包独立使用",results.joinToString("\n"))}
+                }
+            }
+            notice("已开始检查选中的语言包，可继续使用其他语言")
+        }.show()
+    }
+    private fun terms(){
+        val edit=EditText(this).apply{hint="每行一条，例如\n青山学院大雪=青山学院大学";setText(p.getString("terms",""));minLines=4}
+        AlertDialog.Builder(this).setTitle("纠正日中译文 · 误译=正确用词").setView(edit)
+            .setPositiveButton("保存"){_,_->p.edit().putString("terms",edit.text.toString().take(5000)).apply()}.setNegativeButton("取消",null).show()
+    }
+    private fun history(){
+        val rows=History.read(this)
+        if(rows.isEmpty()){notice("暂未保存字幕");return}
+        val text=rows.joinToString("\n\n"){CaptionLogic.stamp(it.start)+"  "+it.lang+"\n"+it.source+"\n"+it.translated}
+        AlertDialog.Builder(this).setTitle("本机字幕 · ${rows.size} 条").setMessage(text).setPositiveButton("复制全部"){_,_->
+            getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("字幕历史",text))
+        }.setNegativeButton("关闭",null).show()
+    }
+    private fun pick(id:Int){startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},id)}
+    private fun exportSrt(){
+        val rows=History.read(this)
+        if(rows.isEmpty()){notice("暂无可导出的字幕");return}
+        exportText=CaptionLogic.srt(rows,bilingual.isChecked)
+        startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply{type="application/x-subrip";addCategory(Intent.CATEGORY_OPENABLE);putExtra(Intent.EXTRA_TITLE,"VideoLingo-session.srt")},30)
+    }
+    private fun prepare(){
+        if(busy||pending!=null||CaptureService.active)return
+        val ocr=mode.selectedItemPosition==1
+        val code=codes[language.selectedItemPosition]
+        if(!Settings.canDrawOverlays(this)){notice("请先授权悬浮字幕");return}
+        if(!ocr && checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),10);return}
+        if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED && !p.getBoolean("asked",false)){
+            p.edit().putBoolean("asked",true).apply();requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),11);return
+        }
+        val tier=model.selectedItemPosition
+        val prefs=mapOf("size" to size.progress+14,"opacity" to opacity.progress+30,"position" to position.selectedItemPosition,"color" to color.selectedItemPosition,"bg" to bg.selectedItemPosition,"language" to language.selectedItemPosition,"mode" to mode.selectedItemPosition,"model" to tier)
+        val editor=p.edit().putBoolean("bilingual",bilingual.isChecked)
+        val config=Intent(this,CaptureService::class.java).apply{putExtra("lang",code);putExtra("ocr",ocr);putExtra("bilingual",bilingual.isChecked);putExtra("history",save.isChecked);putExtra("autoTier",tier==0)}
+        for((k,v) in prefs){editor.putInt(k,v);config.putExtra(k,v)}
+        editor.apply()
+        busy=true;message("检查模型完整性…")
+        Thread{
+            val result=runCatching{
+                if(!ocr)config.putExtra("small",VoiceAssets.prepareVoice(this,tier){progress(it)})
+                if(code=="ja" || code=="auto"){
+                    val mt=runCatching{VoiceAssets.prepareMT(this)}
+                    if(mt.isFailure)ui{notice("内置翻译包不可用，将尝试备用翻译包 · "+mt.exceptionOrNull()?.message)}
+                    config.putExtra("mtReady",mt.isSuccess)
+                }
+            }
+            ui{
+                busy=false
+                if(result.isFailure){notice("语音模型准备失败 · "+result.exceptionOrNull()?.message);return@ui}
+                pending=config
+                message("允许采集后，切换至视频应用播放视频")
+                runCatching{startActivityForResult(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent(),12)}.onFailure{pending=null;notice("未能打开系统采集授权")}
             }
         }.start()
     }
-
-    @Deprecated("Activity result") override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
-        super.onActivityResult(requestCode,resultCode,data)
-        if(resultCode!=RESULT_OK||data==null){pending=null;pendingModel=null;exportText="";status.text="已取消";return}
-        if(requestCode==30){val uri=data.data?:return;val result=runCatching{contentResolver.openOutputStream(uri)?.use{it.write(exportText.toByteArray(Charsets.UTF_8))}?:error("无法写入")};exportText="";status.text=if(result.isSuccess)"已导出 SRT" else "导出失败";return}
-        if(requestCode==20){val code=pendingModel?:return;pendingModel=null;val uri=data.data?:return;setBusy(true);status.text="导入模型中…";Thread{val result=runCatching{contentResolver.openInputStream(uri)!!.use{Models.install(filesDir,code,it)}};runOnUiThread{if(!isDestroyed){setBusy(false);status.text=if(result.isSuccess)"模型导入成功" else "导入失败："+result.exceptionOrNull()?.message}}}.start();return}
-        if(requestCode==12){val i=pending?:return;pending=null;try{startForegroundService(i.putExtra("result",resultCode).putExtra("grant",data));status.text="正在启动，可切换视频 APP"}catch(e:Exception){status.text="启动失败："+e.message}}
+    override fun onRequestPermissionsResult(code:Int,perms:Array<out String>,grants:IntArray){
+        super.onRequestPermissionsResult(code,perms,grants)
+        if(code==11 || (code==10 && grants.firstOrNull()==PackageManager.PERMISSION_GRANTED))prepare()
+        else notice("声音内录需录音权限，也可切换 OCR")
+    }
+    override fun onActivityResult(code:Int,result:Int,data:Intent?){
+        super.onActivityResult(code,result,data)
+        val config=if(code==12)pending.also{pending=null}else null
+        if(result!=RESULT_OK || data==null){message("已取消");return}
+        when(code){
+            12->if(config!=null){
+                runCatching{startForegroundService(config.putExtra("result",result).putExtra("grant",data));message("可切换至视频应用")}
+                    .onFailure{notice("启动失败 · "+it.message)}
+            }
+            20->backgroundTask{contentResolver.openInputStream(data.data!!)!!.use{VoiceAssets.import(this,modelImport,it)};"已导入并验证"}
+            30->{
+                val saved=runCatching{check(exportText.isNotEmpty());contentResolver.openOutputStream(data.data!!)?.use{it.write(exportText.toByteArray())}?:error("无法写入")}
+                exportText="";notice(if(saved.isSuccess)"已导出 SRT" else "导出失败")
+            }
+            31->backgroundTask{
+                val s=contentResolver.openInputStream(data.data!!)!!.bufferedReader().use{r->
+                    val b=CharArray(2_000_001);var used=0
+                    while(used<b.size){val n=r.read(b,used,b.size-used);if(n<0)break;used+=n}
+                    String(b,0,used)
+                }
+                val items=SrtImport.parse(s)
+                require(items.isNotEmpty()){"未识别出 SRT 字幕"}
+                require(History.read(this).size+items.size<=500){"导入将覆盖已有历史，请先导出备份并整理历史"}
+                History.append(this,items);"已导入 ${items.size} 条字幕"
+            }
+        }
     }
 }

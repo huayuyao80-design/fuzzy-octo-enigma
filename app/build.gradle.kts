@@ -2,7 +2,8 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 android {
     namespace = "com.videolingo.live"
     compileSdk = 35
-    defaultConfig { applicationId = "com.videolingo.live"; minSdk = 29; targetSdk = 35; versionCode = 7; versionName = "0.5"; ndk { abiFilters += "arm64-v8a" } }
+    androidResources { noCompress += listOf("bin", "zip", "onnx") }
+    defaultConfig { applicationId = "com.videolingo.live.next"; minSdk = 29; targetSdk = 35; versionCode = 7; versionName = "0.5"; ndk { abiFilters += if (project.hasProperty("emulator")) "x86_64" else "arm64-v8a" } }
     ndkVersion = "27.2.12479018"
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
@@ -15,5 +16,7 @@ dependencies {
     implementation("com.google.mlkit:text-recognition-japanese:16.0.1")
     implementation("com.google.mlkit:text-recognition-korean:16.0.1")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
+    implementation("androidx.core:core:1.15.0")
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
     testImplementation("junit:junit:4.13.2")
 }

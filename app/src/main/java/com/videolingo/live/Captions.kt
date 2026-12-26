@@ -17,7 +17,7 @@ object CaptionLogic {
             val start=maxOf(previous,c.start)
             val end=maxOf(start+1,c.end)
             append(i+1).append('\n').append(stamp(start)).append(" --> ").append(stamp(end)).append('\n')
-            if(bilingual)append(c.source.replace(Regex("[\\r\\n]+")," ")).append('\n')
+            if(bilingual && c.source.isNotBlank() && c.source!=c.translated)append(c.source.replace(Regex("[\\r\\n]+")," ")).append('\n')
             append(c.translated.replace(Regex("[\\r\\n]+")," ")).append("\n\n")
             previous=end
         }
@@ -28,5 +28,27 @@ object CaptionLogic {
         val first=ranked.firstOrNull()?:return null
         if(first.confidence<0.60 || (ranked.size>1 && first.confidence-ranked[1].confidence<0.08))return null
         return first
+    }
+}
+
+object SrtImport {
+    private fun millis(s:String):Long{
+        val v=s.split(':',',','.').map{it.toLong()}
+        require(v.size==4 && v[1] in 0..59 && v[2] in 0..59)
+        return ((v[0]*60+v[1])*60+v[2])*1000+v[3]
+    }
+    fun parse(s:String):List<Caption>{
+        require(s.length<=2_000_000)
+        val time=Regex("(\\d{2,4}:\\d{2}:\\d{2}[,.]\\d{3})\\s*-->\\s*(\\d{2,4}:\\d{2}:\\d{2}[,.]\\d{3})")
+        return s.replace("\r","").trim().split(Regex("\n[ \\t]*\n+")).mapNotNull{block->
+            val lines=block.lines()
+            val at=lines.indexOfFirst{time.matches(it.trim())}
+            if(at<0 || at==lines.lastIndex)return@mapNotNull null
+            val m=time.matchEntire(lines[at].trim())!!
+            val a=millis(m.groupValues[1]);val b=millis(m.groupValues[2])
+            if(b<=a)return@mapNotNull null
+            val text=lines.drop(at+1)
+            Caption(a,b,if(text.size>1)text.first().take(1000) else "",text.takeLast(if(text.size>1)text.size-1 else 1).joinToString(" ").take(1000),"srt")
+        }.takeLast(500)
     }
 }

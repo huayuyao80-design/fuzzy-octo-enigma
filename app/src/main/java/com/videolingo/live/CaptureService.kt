@@ -27,7 +27,13 @@ class CaptureService : Service() {
     private val queue=ArrayBlockingQueue<Utterance>(3)
     private var projection:MediaProjection?=null
     private var recorder:AudioRecord?=null
-    private var overlay:TextView?=null
+    private var overlay:Floating?=null
+    private var small=false
+    private var autoTier=false
+    private var historyOffset=0L
+    private var glossary=""
+    private var mtReady=false
+
     private var ocrEngine:OcrEngine?=null
     private var captureThread:Thread?=null
     private var translateThread:Thread?=null
@@ -39,7 +45,7 @@ class CaptureService : Service() {
     private var startMs=0L
     private var keepHistory=false
     @Volatile private var lastStatus=""
-    private fun diagnostic(value:String){lastStatus=value;getSharedPreferences("diagnostics",MODE_PRIVATE).edit().putString("last",value).apply()}
+    private fun diagnostic(value:String){lastStatus=value;LiveState.capture=value;getSharedPreferences("diagnostics",MODE_PRIVATE).edit().putString("last",value).apply()}
     private fun elapsed()=(SystemClock.elapsedRealtime()-startMs).coerceAtLeast(0)
     private val callback=object:MediaProjection.Callback(){
         override fun onStop(){shutdown()}
@@ -60,24 +66,28 @@ class CaptureService : Service() {
             val lang=intent.getStringExtra("lang")?:error("缺少语言")
             val ocr=intent.getBooleanExtra("ocr",false)
             val bilingual=intent.getBooleanExtra("bilingual",true)
-            val languages=if(lang=="auto")Models.ids.keys.toList()else listOf(lang)
-            require(languages.all{it in Models.ids})
-            if(!ocr)require(WhisperEngine.ready(filesDir)){"Whisper 模型未安装"}
+            require(lang in listOf("auto","ja","en","ko","zh"))
+            LiveState.reset()
+            small=intent.getBooleanExtra("small",false)
+            autoTier=intent.getBooleanExtra("autoTier",true)
+            mtReady=intent.getBooleanExtra("mtReady",false)
+            glossary=getSharedPreferences("appearance",MODE_PRIVATE).getString("terms","").orEmpty()
             @Suppress("DEPRECATION") val grant=intent.getParcelableExtra<Intent>("grant")?:error("缺少系统授权")
             val p=getSystemService(MediaProjectionManager::class.java).getMediaProjection(intent.getIntExtra("result",0),grant)?:error("系统授权无效")
             projection=p;p.registerCallback(callback,main)
-            showOverlay(intent)
-            getSharedPreferences("diagnostics",MODE_PRIVATE).edit().clear().apply()
+            overlay=Floating(this,intent){shutdown()}
+            getSharedPreferences("diagnostics",MODE_PRIVATE).edit().remove("last").apply()
             startMs=SystemClock.elapsedRealtime()
             keepHistory=intent.getBooleanExtra("history",false)
-            if(keepHistory)History.clear(this)
+            if(keepHistory) historyOffset=History.read(this).maxOfOrNull{it.end}?.plus(1000L)?:0L
             running=true;active=true
             translateThread=Thread{translateLoop(bilingual)}.also{it.start()}
             if(ocr){
                 val wm=getSystemService(WindowManager::class.java)
                 val point=Point()
                 @Suppress("DEPRECATION") wm.defaultDisplay.getRealSize(point)
-                val engine=OcrEngine(p,lang,resources.displayMetrics.densityDpi,{elapsed()},{enqueue(it)},{display(it)})
+                LiveState.capture="OCR 屏幕采集";LiveState.speech="等待画面文字"
+                val engine=OcrEngine(p,lang,resources.displayMetrics.densityDpi,{elapsed()},{LiveState.speech="OCR · "+it.lang;enqueue(it)},{LiveState.speech=it;display(it)})
                 ocrEngine=engine;engine.start(point.x,point.y)
                 display("等待画面底部字幕…")
             }else{
@@ -107,80 +117,130 @@ class CaptureService : Service() {
         }
         error("所有音频格式均无法启动："+last)
     }
-    private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
-    private fun showOverlay(i:Intent){
-        val colors=listOf(Color.WHITE,Color.YELLOW,Color.CYAN)
-        val v=TextView(this).apply{text="准备翻译…";textSize=i.getIntExtra("size",20).coerceIn(14,32).toFloat();gravity=Gravity.CENTER;setTextColor(colors[i.getIntExtra("color",0).coerceIn(0,2)]);setPadding(dp(12),dp(10),dp(12),dp(10));background=GradientDrawable().apply{setColor(Color.argb(i.getIntExtra("opacity",80).coerceIn(30,100)*255/100,0,0,0));cornerRadius=dp(12).toFloat()};maxLines=5}
-        val lp=WindowManager.LayoutParams(WindowManager.LayoutParams.MATCH_PARENT,WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_SECURE,PixelFormat.TRANSLUCENT).apply{gravity=(if(i.getIntExtra("position",0)==0)Gravity.TOP else Gravity.BOTTOM) or Gravity.CENTER_HORIZONTAL;y=dp(80);alpha=0.75f}
-        getSystemService(WindowManager::class.java).addView(v,lp);overlay=v
+    override fun onConfigurationChanged(newConfig:android.content.res.Configuration){
+        super.onConfigurationChanged(newConfig)
+        overlay?.resize()
     }
-    private fun display(s:String){main.post{if(running)overlay?.text=s}}
+    private fun display(s:String){main.post{if(running)overlay?.show(s)}}
     private fun enqueue(u:Utterance){if(running&&u.text.isNotBlank()){if(!queue.offer(u)){queue.poll();queue.offer(u)}}}
     private fun captureLoop(r:AudioRecord){
         try{
             val converter=PcmConverter(r.sampleRate,r.channelCount)
             val raw=ShortArray(maxOf(1,r.sampleRate/10)*r.channelCount)
-            val chunk=ShortArray(RATE*6)
-            var used=0;var heard=0;var blocks=0;var quiet=0;var chunkStart=elapsed();var chunkEnergy=0L;var dropped=0
+            var blocks=0;var quiet=0;var dropped=0;var missed=0
+            val initial=elapsed()
+            val vad=SpeechFrames{u->
+                val item=AudioChunk(initial+u.startMs,initial+u.endMs,u.samples)
+                if(!audioQueue.offer(item)){audioQueue.poll();dropped++;audioQueue.offer(item)}
+            }
             while(running){
                 val count=r.read(raw,0,raw.size,AudioRecord.READ_BLOCKING)
                 if(count<0)error("音频读取失败 "+count)
-                if(count==0)continue
+                if(count==0){if(++missed>100)error("未收到音频缓冲区");Thread.sleep(10);continue}
+                missed=0
                 val pcm=converter.convert(raw,count);if(pcm.isEmpty())continue
                 val energy=pcm.sumOf{abs(it.toInt()).toLong()}/pcm.size
-                blocks++;if(energy>=35)heard++
+                LiveState.level(pcm)
+                blocks++
                 quiet=if(energy<35)quiet+1 else 0
-                if(blocks%20==0)diagnostic("采集 "+r.sampleRate+"Hz；幅度 "+energy+"；有效块 "+heard+"/"+blocks+"；等待识别 "+audioQueue.size+"；丢弃过期段 "+dropped)
-                if(quiet==40)display("未检测到可采集声音")
-                for(v in pcm){
-                    chunk[used++]=v;chunkEnergy+=abs(v.toInt()).toLong()
-                    if(used==chunk.size){
-                        val end=elapsed()
-                        if(chunkEnergy/used>=35){
-                            val item=AudioChunk(chunkStart,end,chunk.copyOf())
-                            if(!audioQueue.offer(item)){audioQueue.poll();dropped++;audioQueue.offer(item)}
-                        }
-                        used=0;chunkEnergy=0;chunkStart=end
-                    }
+                if(blocks%5==0){
+                    LiveState.capture=if(quiet>=40)"连续静音 · 请检查播放或改用 OCR" else
+                        "${r.sampleRate} Hz · 音量 ${LiveState.volume}/100 · 等待 ${audioQueue.size} · 丢段 $dropped"
                 }
+                if(quiet==40)display("连续静音。请确认视频在播放，应用也可能限制内录。可停止后切换 OCR。")
+                vad.feed(pcm)
             }
-        }catch(e:Exception){if(running)main.post{diagnostic("采集失败："+e.message);display("采集失败："+e.message);shutdown()}}
+        }catch(e:Exception){if(running)main.post{diagnostic("采集失败 · "+e.message);shutdown()}}
         finally{runCatching{r.release()}}
     }
     private fun speechLoop(lang:String){
+        var engine:WhisperEngine?=null
         try{
-            display("正在加载 Whisper Base…")
-            WhisperEngine(WhisperEngine.path(filesDir)).use{engine->
-                display("Whisper 已就绪，等待视频声音")
-                while(running){
-                    val u=audioQueue.take();if(!running)break
-                    val result=engine.recognize(u.pcm,lang)
-                    if(!running)break
-                    if(result.lang !in listOf("en","ja","ko")){display("识别到 "+result.lang+"，暂不支持该语言的中文翻译");continue}
-                    if(result.text.isNotBlank())enqueue(Utterance(u.start,u.end,result.text,result.lang))
+            val clean=SpeechFrames.Cleaner()
+            fun open():WhisperEngine{
+                val model=if(small)"Small" else "Base"
+                LiveState.speech="载入 Whisper $model"
+                return WhisperEngine(VoiceAssets.voice(this,small))
+            }
+            engine=try{open()}catch(e:Exception){if(!small)throw e;small=false;open()}
+            LiveState.speech="模型就绪，等待语音"
+            display("已就绪，请播放视频")
+            var slow=0
+            while(running){
+                val u=audioQueue.take();if(!running)break
+                val start=elapsed()
+                val result=engine!!.recognize(u.pcm,lang)
+                val latency=elapsed()-start
+                if(!running)break
+                val detected=if(lang=="auto")result.lang else lang
+                LiveState.speech=(if(small)"Small" else "Base")+" · $detected · ${latency}ms"
+                val text=clean.clean(result.text,u.start,u.end)
+                if(text.isNotBlank()){
+                    if(detected in listOf("ja","en","ko","zh"))enqueue(Utterance(u.start,u.end,text,detected))
+                    else display("检测为 $detected，若为日语请手动锁定日语")
+                }
+                if(small && autoTier){
+                    val hot=getSystemService(PowerManager::class.java).currentThermalStatus>=PowerManager.THERMAL_STATUS_MODERATE
+                    slow=if(latency>3000 || audioQueue.isNotEmpty())slow+1 else 0
+                    if(hot || slow>=2){
+                        getSharedPreferences("diagnostics",MODE_PRIVATE).edit().putLong("smallTime",latency).apply()
+                        engine!!.close();small=false;engine=open()
+                        LiveState.speech="发热或识别积压，已切回 Base"
+                    }
                 }
             }
-        }catch(e:InterruptedException){}catch(e:Exception){if(running)main.post{diagnostic("Whisper 失败："+e.message);Toast.makeText(this,"Whisper 失败："+e.message,Toast.LENGTH_LONG).show();shutdown()}}
-        catch(e:LinkageError){if(running)main.post{diagnostic("Whisper 本机库加载失败："+e.message);shutdown()}}
+        }catch(e:InterruptedException){}catch(e:Exception){engineError(e)}catch(e:LinkageError){engineError(e)}
+        finally{engine?.close()}
     }
+    private fun engineError(e:Throwable){if(running)main.post{
+        LiveState.speech="Whisper 失败 · "+e.message
+        Toast.makeText(this,LiveState.speech,Toast.LENGTH_LONG).show();shutdown()
+    }}
     private fun translateLoop(bilingual:Boolean){
         val translators=mutableMapOf<String,Translator>()
+        var local:Japanese?=null
+        var failed=false
+        val missing=mutableSetOf<String>()
         try{
             while(running){
                 val u=queue.take();if(!running)break
+                val name=when(u.lang){"ja"->"日语";"zh"->"中文";"en"->"英语";else->"韩语"}
+                val begin=elapsed()
                 try{
-                    val t=translators.getOrPut(u.lang){Translation.getClient(TranslatorOptions.Builder().setSourceLanguage(u.lang).setTargetLanguage(TranslateLanguage.CHINESE).build())}
-                    val translated=Tasks.await(t.translate(u.text),30,TimeUnit.SECONDS)
-                    if(running&&translated.isNotBlank()){
-                        getSharedPreferences("diagnostics",MODE_PRIVATE).edit().putString("translation","已成功翻译至少一段（不保存内容）").apply()
-                        val name=when(u.lang){"en"->"英语";"ja"->"日语";else->"韩语"}
-                        display("["+name+"] "+if(bilingual)u.text+"\n"+translated else translated)
-                        if(keepHistory)History.add(this,Caption(u.start,u.end,u.text,translated,u.lang))
+                    var route="ML Kit"
+                    val result=when{
+                        u.lang=="zh"->{route="中文直显";u.text}
+                        u.lang=="ja" && mtReady && !failed->{
+                            route="日中离线"
+                            try{
+                                if(local==null)local=Japanese(VoiceAssets.mtDir(this))
+                                local!!.translate(u.text)
+                            }catch(e:InterruptedException){throw e}
+                            catch(e:LinkageError){failed=true;throw IllegalStateException("本机运行库不可用",e)}
+                            catch(e:Exception){failed=true;throw e}
+                        }
+                        else->{
+                            if(u.lang in missing)error("请准备语言包后重启翻译")
+                            val t=translators.getOrPut(u.lang){Translation.getClient(TranslatorOptions.Builder().setSourceLanguage(u.lang).setTargetLanguage(TranslateLanguage.CHINESE).build())}
+                            try{Tasks.await(t.translate(u.text),8,TimeUnit.SECONDS)}
+                            catch(e:java.util.concurrent.ExecutionException){missing.add(u.lang);error("请准备对应语言包")}
+                        }
                     }
-                }catch(e:InterruptedException){break}catch(e:Exception){if(running){getSharedPreferences("diagnostics",MODE_PRIVATE).edit().putString("translation","翻译失败："+e.javaClass.simpleName).apply();display("本机翻译失败，请检查语言模型")}}
+                    if(!running)break
+                    val zh=if(u.lang=="ja")Glossary.correct(u.text,result,glossary)else result
+                    if(zh.isBlank())error("空译文")
+                    LiveState.lastDelay=(elapsed()-u.end).coerceAtLeast(0)
+                    LiveState.translation="$route · 翻译 ${elapsed()-begin}ms · 段尾至输出 ${LiveState.lastDelay}ms"
+                    display("[$name] "+if(bilingual && u.lang!="zh")u.text+"\n"+zh else zh)
+                    if(keepHistory)History.add(this,Caption(historyOffset+u.start,historyOffset+u.end,u.text,zh,u.lang))
+                }catch(e:InterruptedException){break}
+                catch(e:Exception){if(running){
+                    LiveState.translation="$name · "+(e.message?:e.javaClass.simpleName)
+                    display("[$name · 仅原文，检查语言包] "+u.text)
+                }}
             }
-        }catch(e:InterruptedException){}finally{translators.values.forEach{runCatching{it.close()}}}
+        }catch(e:InterruptedException){}finally{runCatching{local?.close()};translators.values.forEach{runCatching{it.close()}}}
     }
-    private fun shutdown(){if(cleaned)return;cleaned=true;running=false;active=false;queue.clear();audioQueue.clear();speechThread?.interrupt();translateThread?.interrupt();ocrEngine?.stop();ocrEngine=null;runCatching{recorder?.stop()};captureThread?.interrupt();if(captureThread==null)runCatching{recorder?.release()};recorder=null;runCatching{projection?.unregisterCallback(callback)};runCatching{projection?.stop()};projection=null;overlay?.let{runCatching{getSystemService(WindowManager::class.java).removeView(it)}};overlay=null;stopForeground(STOP_FOREGROUND_REMOVE);stopSelf()}
+    private fun shutdown(){if(cleaned)return;cleaned=true;running=false;getSharedPreferences("diagnostics",MODE_PRIVATE).edit().putString("last",LiveState.summary()).apply();active=false;queue.clear();audioQueue.clear();speechThread?.interrupt();translateThread?.interrupt();ocrEngine?.stop();ocrEngine=null;runCatching{recorder?.stop()};captureThread?.interrupt();if(captureThread==null)runCatching{recorder?.release()};recorder=null;runCatching{projection?.unregisterCallback(callback)};runCatching{projection?.stop()};projection=null;runCatching{overlay?.close()};overlay=null;stopForeground(STOP_FOREGROUND_REMOVE);stopSelf()}
     override fun onDestroy(){shutdown();super.onDestroy()}
 }
