@@ -1,0 +1,29 @@
+name: One-hour real-time Japanese speech replay (Linux CPU)
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/soak.yml']
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 82
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          java-version: 17
+          distribution: temurin
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: bash scripts/bench/native.sh
+      - run: java -Djava.library.path=native -cp native com.videolingo.live.WhisperEngine base.bin soak news.pcm | tee soak.log
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-replay
+          path: soak.log
