@@ -1,0 +1,71 @@
+name: Matched Japanese reference speech benchmark
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/compare-v05.yml','scripts/bench/corpus.py','scripts/bench/score.py']
+permissions:
+  contents: read
+jobs:
+  corpus:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install numpy soundfile imageio-ffmpeg==0.6.0
+          pip install pyopenjtalk-plus || true
+          python -u scripts/bench/corpus.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reference-data
+          retention-days: 2
+          path: |
+            *.pcm
+            refs.json
+  cpu:
+    needs: corpus
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [vosk, v04, base, small, base-f16, small-f16]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-java@v4
+        with:
+          java-version: 17
+          distribution: temurin
+      - uses: actions/download-artifact@v4
+        with:
+          name: reference-data
+      - env:
+          MODEL: ${{ matrix.model }}
+        run: |
+          if [ "$MODEL" = v04 ]; then
+            git show 12db24e5c9227b7da2521b05487f22edb9297df1:app/src/main/cpp/bridge.cpp >app/src/main/cpp/bridge.cpp
+          fi
+          bash scripts/bench/native.sh
+          pip install numpy rapidfuzz
+          case "$MODEL" in
+            vosk) pip install vosk==0.3.45
+                  curl -fsSL --retry 3 'https://alphacephei.com/vosk/models/vosk-model-small-ja-0.22.zip' -o vosk.zip
+                  unzip -q vosk.zip ;;
+            base|v04) mv base.bin model.bin ;;
+            *) if [ "$MODEL" = small ]; then SUFFIX=small-q5_1; else SUFFIX=${MODEL%-f16}; fi
+               curl -fsSL --retry 3 --max-time 360 "https://huggingface.co/ggerganov/whisper.cpp/resolve/c521a4b02f422512d734391fdf08bb08c0862f68/ggml-$SUFFIX.bin" -o model.bin
+               sha256sum model.bin ;;
+          esac
+          python -u scripts/bench/score.py "$MODEL"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scores-${{ matrix.model }}
+          path: scores*.json
