@@ -16,11 +16,11 @@ class OfflineSign {
         X509Certificate certificate=(X509Certificate)store.getCertificate("videolingo");
         ApkSigner.SignerConfig conf=new ApkSigner.SignerConfig.Builder("videolingo",key,List.of(certificate)).build();
         File output=new File(argv[2]);
-        new ApkSigner.Builder(List.of(conf)).setInputApk(new File(argv[1])).setOutputApk(output).setMinSdkVersion(29)
+        new ApkSigner.Builder(List.of(conf)).setInputApk(new File(argv[1])).setOutputApk(output).setMinSdkVersion(29).setAlignmentPreserved(true).setLibraryPageAlignmentBytes(16384)
             .setV1SigningEnabled(false).setV2SigningEnabled(true).setV3SigningEnabled(true).setV4SigningEnabled(false).build().sign();
-        ApkVerifier.Result v=new ApkVerifier.Builder(output).setMinCheckedPlatformVersion(29).build().verify();
+        ApkVerifier.Result v=new ApkVerifier.Builder(output).setMinCheckedPlatformVersion(24).build().verify();
         if(!v.isVerified() || !v.isVerifiedUsingV2Scheme() || !v.isVerifiedUsingV3Scheme() ||
-           !v.getSignerCertificates().equals(List.of(certificate)))throw new SecurityException("Signature mismatch "+v.getErrors());
+           !v.getSignerCertificates().equals(List.of(certificate)))throw new SecurityException("Signature mismatch "+v.getErrors()+" v2="+v.isVerifiedUsingV2Scheme()+" v3="+v.isVerifiedUsingV3Scheme()+" verified="+v.isVerified()+" cert="+v.getSignerCertificates().equals(List.of(certificate)));
         System.out.println("Verified v2 and v3. Certificate SHA256 "+HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(certificate.getEncoded())));
     }
 }

@@ -1,0 +1,52 @@
+name: Verify and publish signed VideoLingo 0.5
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-v05.yml']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: VideoLingo-unsigned-arm64
+          github-token: ${{ github.token }}
+          run-id: 51986685427
+      - name: Authenticate exact release bytes and validate app
+        run: |
+          set -eu
+          file=VideoLingoLive-V0.5.apk
+          python3 scripts/signature_delta.py apply candidate.apk "$file" docs/signature-v0.5.json
+          echo "4df14b4e81b7875e33f35fcfab5339e1966ab4d28c008b0b5f7c602de4bf7b9d  $file" >SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/apksigner" verify --verbose --min-sdk-version 24 --print-certs "$file" | tee cert.txt
+          grep -Fi 'certificate SHA-256 digest: 00575b2502026e619b6b6a3d968cb5286a1a6662a80af9a12a56f6ecca0fc596' cert.txt
+          "$tools/apksigner" verify --verbose "$file"
+          "$tools/zipalign" -c -P 16 4 "$file"
+          "$tools/aapt" dump badging "$file" >badging.txt
+          grep "package: name='com.videolingo.live.next' versionCode='7' versionName='0.5'" badging.txt
+          python3 scripts/inspect_apk.py "$file"
+      - name: Publish without replacing releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if ! gh release view v0.5 >/dev/null 2>&1; then
+            gh release create v0.5 VideoLingoLive-V0.5.apk SHA256SUMS.txt --target "$GITHUB_SHA" --prerelease --title 'VideoLingo Live V0.5 · 日中离线版' --notes-file docs/v0.5-notes.md
+          fi
+          gh release view v0.5 --json url,assets
+      - name: Confirm anonymous download from public release
+        run: |
+          curl --fail --location --retry 4 --retry-all-errors --retry-delay 4 --max-time 240 https://github.com/huayuyao80-design/fuzzy-octo-enigma/releases/download/v0.5/VideoLingoLive-V0.5.apk -o public.apk
+          cmp VideoLingoLive-V0.5.apk public.apk
+          sha256sum public.apk
