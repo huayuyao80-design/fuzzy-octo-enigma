@@ -6,7 +6,7 @@ test "$(git -C "$dir/whisper.cpp" rev-parse HEAD)" = a8d002cfd879315632a579e73f0
 sed -i 's/PRIVATE whisper log/PRIVATE whisper/' "$dir/CMakeLists.txt"
 cmake -S "$dir" -B native -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-I$JAVA_HOME/include -I$JAVA_HOME/include/linux"
 cmake --build native --target videolingo_whisper -j 4
-javac -encoding UTF-8 -d native app/src/main/java/com/videolingo/live/SpeechFrames.java scripts/bench/WhisperEngine.java
+javac -encoding UTF-8 -d native app/src/main/java/com/videolingo/live/{SpeechFrames,Detected}.java scripts/bench/WhisperEngine.java
 pip install imageio-ffmpeg==0.6.0
 curl -fsSL --retry 3 --max-time 180 -A 'VideoLingo benchmark/1.0 (https://github.com/huayuyao80-design/fuzzy-octo-enigma)' 'https://upload.wikimedia.org/wikipedia/commons/4/49/Spoken_Wikinews_-_Japanese_001_170103_Hakone_Ekiden.webm' -o news.webm
 "$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')" -loglevel error -i news.webm -vn -ac 1 -ar 16000 -f s16le news.pcm

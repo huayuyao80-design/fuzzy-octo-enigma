@@ -45,7 +45,7 @@ public class WhisperEngine {
                     }
                 }
                 else{
-                    SpeechFrames s=new SpeechFrames(x->record(path,x.startMs,x.endMs,x.samples,filter));
+                    SpeechFrames s=new SpeechFrames(Boolean.getBoolean("extended"),x->record(path,x.startMs,x.endMs,x.samples,filter));
                     s.feed(a);s.finish();
                 }
             }
@@ -54,6 +54,7 @@ public class WhisperEngine {
     void record(String file,long start,long end,short[] data,SpeechFrames.Cleaner filter){
         long tic=now();String[] pair=infer(data).split("\\n",2);
         String value=pair[1].replaceAll("\\s+"," ").trim();
+        if(filter!=null)pair[0]=Detected.resolve("auto",pair[0],value);
         if(filter!=null)value=filter.clean(value,start,end);
         System.out.printf("ROW\t%s\t%d\t%d\t%d\t%s\t%s%n",file,start,end,now()-tic,pair[0],value);
     }

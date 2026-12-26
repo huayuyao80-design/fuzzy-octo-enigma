@@ -1,0 +1,48 @@
+name: Evaluate final automatic routing and Japanese modes
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/languages.yml']
+permissions:
+  contents: read
+jobs:
+  speech:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [languages,ja,auto,extended]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: temurin
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          if [ "$MODE" = ja ]; then
+            sed -i 's/handle,samples,"auto"/handle,samples,"ja"/;s/Detected.resolve("auto"/Detected.resolve("ja"/' scripts/bench/WhisperEngine.java
+          fi
+          bash scripts/bench/native.sh
+          pip install numpy soundfile requests rapidfuzz
+          if [ "$MODE" = languages ]; then
+            python -u scripts/bench/languages.py
+          else
+            pip install pyopenjtalk-plus
+            python -u scripts/bench/corpus.py
+            if [ "$MODE" = extended ]; then export JAVA_TOOL_OPTIONS=-Dextended=true; fi
+            mv base.bin model.bin
+            sed -i "s/\['whole','vad'\]/['vad']/" scripts/bench/score.py
+            python -u scripts/bench/score.py base
+          fi
+      - uses: actions/upload-artifact@v4
+        if: matrix.mode != 'languages'
+        with:
+          name: final-${{ matrix.mode }}
+          path: scores*.json

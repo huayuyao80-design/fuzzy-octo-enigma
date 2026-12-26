@@ -6,7 +6,6 @@ on:
     paths: ['.github/workflows/emulator.yml','app/src/androidTest/**','scripts/bench/android.sh','probe/**']
 permissions:
   contents: read
-  actions: read
 jobs:
   api36:
     runs-on: ubuntu-latest
@@ -55,12 +54,15 @@ jobs:
       - run: |
           pip install sentencepiece==0.2.0 protobuf==5.29.5
           python scripts/pack_mt.py
-      - uses: actions/download-artifact@v4
-        with:
-          name: reference-data
-          path: fixture
-          github-token: ${{ github.token }}
-          run-id: 51985048885
+      - name: Generate the Japanese playback fixture
+        run: |
+          pip install pyopenjtalk-plus numpy
+          mkdir -p fixture
+          python - <<'PY'
+          import numpy as np,pyopenjtalk
+          x,sr=pyopenjtalk.tts('おはようございます。今日はどこに行きますか。駅まで一緒に行きましょう。')
+          np.interp(np.arange(0,len(x),sr/16000),np.arange(len(x)),x).clip(-32768,32767).astype('<i2').tofile('fixture/daily.pcm')
+          PY
       - name: Assemble isolated x86_64 apps
         run: |
           mkdir -p app/src/androidTest/assets probe/src/main/assets
