@@ -1,35 +1,19 @@
-# VideoLingo Live 0.2 — 手机独立离线翻译开发预览
+# VideoLingo Live 0.5
 
-面向 ARM64 安卓 10–16（目标 SDK 35），支持手动选择英语、日语、韩语转中文。通过 Android MediaProjection + AudioPlaybackCapture 获取允许采集的媒体声音，Vosk 本机语音识别，ML Kit 本机文本翻译，以悬浮双语字幕显示。首次需要模型下载；模型就绪后设计为不依赖电脑、API 密钥或网络连接。未实测离线推理。没有 APK 随包提供。
+[下载 ARM64 安装包](https://github.com/huayuyao80-design/fuzzy-octo-enigma/releases/download/v0.5/VideoLingoLive-V0.5.apk) · [测试与限制](docs/V0.5-tests.md) · [安装、签名及迁移](docs/Release.md) · [源码构建任务](.github/workflows/build.yml)
 
-## 生成 APK：电脑 Android Studio
-安装 JDK 17、Android Studio、SDK Platform 35、Build Tools 35.0.0、Gradle 8.11.1。打开本目录（settings.gradle.kts），同步依赖。执行 `gradle :app:assembleDebug` 或 Android Studio 的 Build APK(s)。输出 `app/build/outputs/apk/debug/app-debug.apk`。工程没有 Gradle wrapper 二进制，需要安装指定 Gradle。若构建失败，需依据实际日志修复。仅供开发测试，调试签名非正式发布签名。
+## 在手机上翻译日语视频
 
-## 无电脑构建：GitHub Actions
-1. 使用手机浏览器注册/登录 GitHub，在自己的账号创建私有空仓库，默认分支 main。解压 ZIP，把本目录里的工程文件及隐藏的 `.github/workflows/build.yml` 按原路径提交到仓库根目录（不要额外嵌套一层目录）。手机网页上传若无法保留目录结构，可以使用 Git 客户端或逐个创建文件。
-2. 确认 Actions 已启用，进入 Actions > Android debug APK，运行 Run workflow；push main 也会触发构建。
-3. 构建成功且签名校验通过后，从该次运行 Artifacts 下载 VideoLingoLive-arm64-debug，解压其中的 app-debug.apk。若失败则查看失败步骤日志。此工作流未实际运行，账号/额度/网络可能限制构建。不要公开敏感文件。
-4. 在三星手机允许可信文件管理器安装来自该来源的应用，安装自己构建的调试 APK。不同签名的旧版可能需先卸载（会删除旧应用数据）。
+1. 安装 0.5。可以保留 0.4，先停止旧版，导出旧版双语 SRT 后再导入。两个版本的设置独立。
+2. 在「声音与离线模型」中点「校验并修复内置模型」，可以打开飞行模式，使用「离线自测」确认日中模型是否可运行。
+3. 初次使用选择「内录视频声音」「日语 → 中文」「Whisper Base」。若需要双语和历史，开始前勾选对应选项。
+4. 允许悬浮字幕，点「开始翻译」，按系统提示同意录音和屏幕采集。切到视频应用，播放有声音的日语视频。字幕可拖动、复制、收起和停止。声音页面提供最近波形及分阶段状态。
+5. 采集波形持续为零时，先用允许内录的本地视频排查。如果只有某个应用没有声音，可能受到播放应用或内容保护策略限制。停止翻译后选择 OCR 读取画面底部已有文字，重新授权。受保护的画面也可能无法读取，请使用平台提供的字幕。
+6. 语言识别错误时优先锁定语言。新闻长句可打开长句模式。Small 可选下载或导入，网络中断后重复点击下载续传。手机发热或字幕落后时请选 Base。日中模型内置，英语和韩语翻译首次使用需在语言包管理中联网准备。中文直接显示。下载失败的语言可先显示原文。
+7. 在通知或悬浮条上停止翻译，导出 SRT。历史只保存在本机，保存新会话时接续已有时间轴，最多保留 500 条。应用不保存或上传原始录音和截图。
 
-## 安装后的使用
-1. 选择原视频语言；点击官方模型下载按钮。英语约 40 MB，日语约 48 MB，韩语约 82 MB（压缩包）。从官方站点下载相应模型 ZIP，保留原 ZIP。
-2. 点“导入下载的模型 ZIP”选择文件。语音模型保存在应用私有目录。导入仅检查目录及必要文件，不校验官方签名/哈希；只使用可信来源。模型下载地址：
-   - https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip
-   - https://alphacephei.com/vosk/models/vosk-model-small-ja-0.22.zip
-   - https://alphacephei.com/vosk/models/vosk-model-small-ko-0.22.zip
-3. 授权悬浮字幕，点“准备翻译模型并开始”。首次按提示允许录音/通知权限，连接 Wi-Fi 下载 Google ML Kit 翻译模型。地区网络可达性不保证。模型通常为数十 MB 每种语言；建议预留 1 GB 存储用于模型、解压与缓存。
-4. 允许系统采集整个屏幕（若系统提供选项），切换到视频 APP 播放。应用不采集屏幕图像、不录麦克风。通过通知栏或主界面停止翻译。语音识别分句或每 8 秒强制结段；不是逐词同步。翻译跟不上时会丢弃旧字幕，可能漏句。语言需手动选择。
-5. 初次联网运行成功后，开启飞行模式并播放本地测试视频（或可离线播放的 APP 视频），重新启动翻译，验证本机独立工作。不要将离线播放不了的视频误判为翻译故障。
+## 开发者
 
-## 已执行验证与未完成事项
-- JVM Kotlin 编译并运行 ModelsTest：8 个场景（空状态、5 个非法/不完整 ZIP、有效模型结构安装、重复安装）通过。使用合成 ZIP，非真实语音模型。
-- 本机没有 Android SDK、Gradle；访问 dl.google.com DNS 失败。Android 项目未编译、APK 未生成、CI 未执行、未进行真机测试、未进行真实模型识别及翻译测试。可能仍需解决依赖、Android API 或运行时兼容问题。
-- 真实模型首次下载及导入、Android 16 音频授权、后台运行、模型速度、内存、耗电、字幕质量、离线运行均待验证。旋转/进程重建等生命周期边界尚未充分处理。
-- 视频来源可以禁止采集，系统可能限制悬浮窗，无法覆盖所有 APP；不提供绕过。音频采集可能混合符合条件的多个媒体源。模型推理端没有音频上传路径；模型下载需联网，第三方 SDK 自身的遥测行为未审计。
-- 未实现中文配音、OCR、自动语言检测、逐词低延迟翻译、正式发行签名。
+使用 JDK 17、Gradle 8.11.1、SDK 35、NDK 27.2.12479018 和 CMake 3.22.1。源码仓库不包含模型与 whisper.cpp 子目录，构建前需按 [构建工作流](.github/workflows/build.yml) 准备固定提交的 whisper.cpp、Base 和 [Marian 模型包](scripts/pack_mt.py)。首次构建在联网环境执行。使用 gradle --no-daemon :app:testReleaseUnitTest :app:assembleRelease 生成未签名候选包，按发布说明离线签名。模拟器使用 -Pemulator 单独构建 x86_64 并启用测试播放应用，正式 APK 仅含 ARM64。
 
-## 参考
-https://developer.android.com/media/platform/av-capture
-https://github.com/alphacep/vosk-android-demo
-https://alphacephei.com/vosk/models
-https://developers.google.com/ml-kit/language/translation/android
+[历史 0.2 文档](docs/legacy-0.2.md) · [0.4 说明](V0.4.md)
