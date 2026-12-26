@@ -1,0 +1,50 @@
+name: Japanese boundary and speed ablation
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/tune.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { frames: 340, context: 0, lang: auto }
+          - { frames: 440, context: 0, lang: auto }
+          - { frames: 340, context: 480, lang: auto }
+          - { frames: 340, context: 480, lang: ja }
+          - { frames: 340, context: 0, lang: ja }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@v4
+        with:
+          name: reference-data
+          github-token: ${{ github.token }}
+          run-id: 51985048885
+      - name: Match 8 clips and evaluate real JNI calls
+        env:
+          FRAMES: ${{ matrix.frames }}
+          CTX: ${{ matrix.context }}
+          LANGCODE: ${{ matrix.lang }}
+        run: |
+          sed -i -E "s/MAX=[0-9]+/MAX=$((FRAMES*320))/;s/quiet>=[0-9]+/quiet>=23/" app/src/main/java/com/videolingo/live/SpeechFrames.java
+          sed -i "s/p.greedy.best_of=1;/p.audio_ctx=$CTX;p.greedy.best_of=1;/" app/src/main/cpp/bridge.cpp
+          sed -i "s/handle,samples,\"auto\"/handle,samples,\"$LANGCODE\"/" scripts/bench/WhisperEngine.java
+          bash scripts/bench/native.sh
+          pip install numpy rapidfuzz
+          mv base.bin model.bin
+          sed -i "s/\['whole','vad'\]/['vad']/" scripts/bench/score.py
+          python -u scripts/bench/score.py base
