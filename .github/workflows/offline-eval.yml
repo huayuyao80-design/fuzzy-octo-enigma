@@ -22,7 +22,13 @@ jobs:
       - run: |
           pip install sentencepiece==0.2.0 protobuf==5.29.5
           python scripts/pack_mt.py
-          curl -fsSL --retry 3 https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime/1.22.0/onnxruntime-1.22.0.jar -o ort.jar
+          for v in 1.22.0 1.22.1 1.23.2 1.21.0 1.20.0; do
+            if curl -fsSL --retry 2 "https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime/$v/onnxruntime-$v.jar" -o ort.jar; then
+              echo "Desktop runtime $v"
+              break
+            fi
+          done
+          test -s ort.jar
           javac -encoding UTF-8 -cp ort.jar -d native app/src/main/java/com/videolingo/live/Japanese.java scripts/bench/MtBench.java
           python -u scripts/bench/mt.py
       - name: Check source speaker labels
