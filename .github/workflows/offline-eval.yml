@@ -1,0 +1,19 @@
+name: Inspect and test offline Japanese translation
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/offline-eval.yml','scripts/bench/mt.py']
+permissions:
+  contents: read
+jobs:
+  cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install onnxruntime==1.22.0 sentencepiece==0.2.0 requests numpy
+      - run: python -u scripts/bench/mt.py
