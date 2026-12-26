@@ -8,7 +8,7 @@ get('audio/test.tar.gz','ja.tar.gz')
 rows={}
 for row in Path('ja.tsv').read_text().splitlines():
     cells=row.split('\t')
-    if len(cells)>6:rows[cells[1]]=(cells[2],cells[-2])
+    if len(cells)>6:rows[cells[1]]=(cells[2],cells[-1])
 data=[]
 with tarfile.open('ja.tar.gz','r|gz') as t:
     for item in t:
@@ -18,7 +18,7 @@ with tarfile.open('ja.tar.gz','r|gz') as t:
         if not (sr==16000 and a.ndim==1 and 4.5<len(a)/sr<10.0):continue
         ref,gender=rows[k]
         if ref in [r[1] for r in data]:continue
-        if len(data)==1 and gender==data[0][-1]:continue
+        if len(data)==1 and gender==data[0][-1] and gender.lower() in ("male","female"):continue
         a=a*0.78/max(0.01,np.max(abs(a)))
         data.append((a,ref,k,gender))
         if len(data)>=4:break

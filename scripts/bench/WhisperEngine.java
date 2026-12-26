@@ -38,7 +38,12 @@ public class WhisperEngine {
                         long sum=0;for(short x:block)sum+=Math.abs((int)x);
                         if(sum/96000>=35)record(path,j/16,(j+96000)/16,block,null);
                     }
-                }else if(mode.equals("whole"))record(path,0,a.length/16,a,null);
+                }else if(mode.equals("whole")){
+                    for(int j=0;j<a.length;j+=480000){
+                        int end=Math.min(a.length,j+480000);
+                        record(path,j/16,end/16,Arrays.copyOfRange(a,j,end),null);
+                    }
+                }
                 else{
                     SpeechFrames s=new SpeechFrames(x->record(path,x.startMs,x.endMs,x.samples,filter));
                     s.feed(a);s.finish();
