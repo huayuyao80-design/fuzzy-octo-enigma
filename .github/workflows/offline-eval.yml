@@ -15,5 +15,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: pip install onnxruntime==1.22.0 sentencepiece==0.2.0 requests numpy
-      - run: python -u scripts/bench/mt.py
+      - uses: actions/setup-java@v4
+        with:
+          java-version: 17
+          distribution: temurin
+      - run: |
+          pip install sentencepiece==0.2.0 protobuf==5.29.5
+          python scripts/pack_mt.py
+          curl -fsSL --retry 3 https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime/1.22.0/onnxruntime-1.22.0.jar -o ort.jar
+          javac -encoding UTF-8 -cp ort.jar -d native app/src/main/java/com/videolingo/live/Japanese.java scripts/bench/MtBench.java
+          python -u scripts/bench/mt.py
+      - name: Check source speaker labels
+        run: |
+          curl -fsSL --retry 3 https://huggingface.co/datasets/google/fleurs/resolve/main/data/ja_jp/test.tsv | grep -E '10203675650837159328|10214476888438240131' | cut -f2,6-8
