@@ -1,0 +1,27 @@
+name: Stage open source Android apksig library for offline release signing
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/signing-tool.yml']
+permissions:
+  contents: read
+jobs:
+  tool:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch Apache-2.0 library published on Google Maven
+        run: |
+          url=https://dl.google.com/dl/android/maven2/com/android/tools/build/apksig/8.9.2/apksig-8.9.2.jar
+          curl -fsSL --retry 3 "$url" -o apksig.jar
+          sha256sum apksig.jar
+          cp /usr/share/common-licenses/Apache-2.0 LICENSE
+          echo 'Android Open Source Project, com.android.tools.build:apksig:8.9.2, unmodified Apache 2.0 library' >NOTICE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: offline-apksig
+          retention-days: 2
+          path: |
+            apksig.jar
+            LICENSE
+            NOTICE
