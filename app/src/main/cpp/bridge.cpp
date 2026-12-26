@@ -24,6 +24,8 @@ Java_com_videolingo_live_WhisperEngine_nativeRecognize(JNIEnv* e,jobject,jlong h
     auto p=whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
     p.n_threads=4;p.language=lang;p.translate=false;p.no_context=true;
     p.greedy.best_of=1; p.temperature_inc=0.0f; p.suppress_nst=true;
+    // Japanese lock bypasses auto detection. Limit context only for <= 6.8 s clips.
+    if (std::string(lang)=="ja" && n<=108800) p.audio_ctx=480;
     p.print_progress=false;p.print_realtime=false;p.print_timestamps=false;p.print_special=false;
     const int rc=whisper_full(ctx,p,samples.data(),n);
     e->ReleaseStringUTFChars(language,lang);

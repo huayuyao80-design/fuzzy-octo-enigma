@@ -14,14 +14,18 @@ public final class SpeechFrames {
             samples=data;
         }
     }
-    private static final int FRAME=320, MAX=64000, OVERLAP=6400, LEAD=3840;
+    private static final int FRAME=320, MAX=108800, OVERLAP=6400, LEAD=3840;
     private final Consumer<Segment> sink;
-    private final short[] frame=new short[FRAME], buffer=new short[MAX];
+    private final short[] frame=new short[FRAME], buffer;
     private int used, offset, consecutive, quiet, voiced;
     private long clock;
     private double floor=24;
     private boolean active;
-    public SpeechFrames(Consumer<Segment> sink){this.sink=sink;}
+    public SpeechFrames(Consumer<Segment> sink){this(false,sink);}
+    public SpeechFrames(boolean extended,Consumer<Segment> sink){
+        this.sink=sink;
+        this.buffer=new short[extended?140800:MAX];
+    }
     public void feed(short[] data){
         for(short x:data){
             frame[offset++]=x;
@@ -49,11 +53,11 @@ public final class SpeechFrames {
             active=true; voiced=consecutive-1;
         }
         if(voice){voiced++;quiet=0;} else quiet++;
-        if(quiet>=17 || used==MAX){
-            boolean carry=used==MAX && quiet<10;
+        if(quiet>=23 || used==buffer.length){
+            boolean carry=used==buffer.length && quiet<10;
             emit();
             if(carry){
-                System.arraycopy(buffer,MAX-OVERLAP,buffer,0,OVERLAP);
+                System.arraycopy(buffer,buffer.length-OVERLAP,buffer,0,OVERLAP);
                 used=OVERLAP;active=true;
             }
         }

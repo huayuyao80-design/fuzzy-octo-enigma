@@ -14,7 +14,7 @@ class UpgradeTest {
         assertTrue(out.first().startMs in 1700..2100)
         vad.feed(ShortArray(128000){if(it%80<40)1200 else -1200})
         vad.finish()
-        assertEquals(4,out.size)
+        assertEquals(3,out.size)
         assertEquals(400L,out[1].endMs-out[2].startMs)
     }
     @Test fun dedup(){
@@ -41,6 +41,13 @@ class UpgradeTest {
     @Test fun versions(){
         assertTrue(Versions.parse("v0.10")!!>Versions.parse("0.5")!!)
         assertNull(Versions.parse("v0.6/../x"))
+    }
+    @Test fun language(){
+        assertEquals("ja",Detected.resolve("auto","zh","東京に行きます"))
+        assertEquals("ko",Detected.resolve("auto","ja","안녕하세요"))
+        assertEquals("zh",Detected.resolve("auto","en","今天星期一"))
+        assertEquals("en",Detected.resolve("en","ja","東京に行きます"))
+        assertEquals("ja",Detected.resolve("auto","ja","東京都庁"))
     }
     @Test fun glossary(){
         assertEquals("箱根驿传",Glossary.correct("箱根駅伝","箱根车站传",""))

@@ -28,6 +28,7 @@ class MainActivity:Activity(){
     private lateinit var language:Spinner
     private lateinit var mode:Spinner
     private lateinit var model:Spinner
+    private lateinit var extended:CheckBox
     private lateinit var bilingual:CheckBox
     private lateinit var save:CheckBox
     private lateinit var start:Button
@@ -100,6 +101,8 @@ class MainActivity:Activity(){
         monitor.apply{background=rounded(Color.WHITE);setPadding(dp(12),dp(14),dp(12),dp(14));setLineSpacing(dp(5).toFloat(),1f)}
         label("声音与离线模型",19,true)
         model=spinner(arrayOf("自动 · 按内存、温度和耗时选择","Whisper Base · 内置","Whisper Small · 选装"),"model")
+        extended=toggle("长句模式 · 最长 8.8 秒，适合新闻",p.getBoolean("extended",false))
+        label("通常按停顿分句，默认最长 6.8 秒。锁定日语时优先加速短句。")
         label("自动模式优先保障流畅。长时间静音可能是应用限制内录，可停止后选 OCR。",14)
         button("校验并修复内置模型"){backgroundTask{
             VoiceAssets.prepareVoice(this,1){progress(it)}
@@ -206,8 +209,8 @@ class MainActivity:Activity(){
         }
         val tier=model.selectedItemPosition
         val prefs=mapOf("size" to size.progress+14,"opacity" to opacity.progress+30,"position" to position.selectedItemPosition,"color" to color.selectedItemPosition,"bg" to bg.selectedItemPosition,"language" to language.selectedItemPosition,"mode" to mode.selectedItemPosition,"model" to tier)
-        val editor=p.edit().putBoolean("bilingual",bilingual.isChecked)
-        val config=Intent(this,CaptureService::class.java).apply{putExtra("lang",code);putExtra("ocr",ocr);putExtra("bilingual",bilingual.isChecked);putExtra("history",save.isChecked);putExtra("autoTier",tier==0)}
+        val editor=p.edit().putBoolean("bilingual",bilingual.isChecked).putBoolean("extended",extended.isChecked)
+        val config=Intent(this,CaptureService::class.java).apply{putExtra("lang",code);putExtra("ocr",ocr);putExtra("bilingual",bilingual.isChecked);putExtra("history",save.isChecked);putExtra("autoTier",tier==0);putExtra("extended",extended.isChecked)}
         for((k,v) in prefs){editor.putInt(k,v);config.putExtra(k,v)}
         editor.apply()
         busy=true;message("检查模型完整性…")

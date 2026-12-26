@@ -28,6 +28,7 @@ class CaptureService : Service() {
     private var projection:MediaProjection?=null
     private var recorder:AudioRecord?=null
     private var overlay:Floating?=null
+    private var extended=false
     private var small=false
     private var autoTier=false
     private var historyOffset=0L
@@ -54,7 +55,7 @@ class CaptureService : Service() {
     override fun onBind(intent:Intent?):IBinder?=null
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
         if(intent?.action=="STOP"){shutdown();return START_NOT_STICKY}
-        if(running)return START_NOT_STICKY
+        if(running || cleaned)return START_NOT_STICKY
         try{
             val nm=getSystemService(NotificationManager::class.java)
             nm.createNotificationChannel(NotificationChannel(CHANNEL,"视频翻译服务",NotificationManager.IMPORTANCE_LOW))
@@ -68,6 +69,7 @@ class CaptureService : Service() {
             val bilingual=intent.getBooleanExtra("bilingual",true)
             require(lang in listOf("auto","ja","en","ko","zh"))
             LiveState.reset()
+            extended=intent.getBooleanExtra("extended",false)
             small=intent.getBooleanExtra("small",false)
             autoTier=intent.getBooleanExtra("autoTier",true)
             mtReady=intent.getBooleanExtra("mtReady",false)
@@ -129,7 +131,7 @@ class CaptureService : Service() {
             val raw=ShortArray(maxOf(1,r.sampleRate/10)*r.channelCount)
             var blocks=0;var quiet=0;var dropped=0;var missed=0
             val initial=elapsed()
-            val vad=SpeechFrames{u->
+            val vad=SpeechFrames(extended){u->
                 val item=AudioChunk(initial+u.startMs,initial+u.endMs,u.samples)
                 if(!audioQueue.offer(item)){audioQueue.poll();dropped++;audioQueue.offer(item)}
             }
@@ -172,7 +174,7 @@ class CaptureService : Service() {
                 val result=engine!!.recognize(u.pcm,lang)
                 val latency=elapsed()-start
                 if(!running)break
-                val detected=if(lang=="auto")result.lang else lang
+                val detected=Detected.resolve(lang,result.lang,result.text)
                 LiveState.speech=(if(small)"Small" else "Base")+" · $detected · ${latency}ms"
                 val text=clean.clean(result.text,u.start,u.end)
                 if(text.isNotBlank()){
